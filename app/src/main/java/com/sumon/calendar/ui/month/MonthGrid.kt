@@ -9,11 +9,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,7 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sumon.calendar.data.Event
 import java.time.LocalDate
 
 /**
@@ -62,20 +69,183 @@ fun MonthGrid(
     eventColorsByDay: Map<LocalDate, List<Int>>,
     onSelectDay: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
+    isFullPage: Boolean = false,
+    eventsByDay: Map<LocalDate, List<Event>> = emptyMap(),
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        cells.chunked(7).forEach { week ->
-            Row(modifier = Modifier.fillMaxWidth()) {
-                week.forEach { cell ->
-                    val date = cell.date
-                    DayCell(
-                        date = date,
-                        isSelected = date == selectedDay,
-                        isToday = date == today,
-                        eventColors = if (date != null) eventColorsByDay[date].orEmpty() else emptyList(),
-                        onSelectDay = onSelectDay,
-                        modifier = Modifier.weight(1f),
+    if (isFullPage) {
+        Column(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            cells.chunked(7).forEach { week ->
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    week.forEach { cell ->
+                        val date = cell.date
+                        FullPageDayCell(
+                            date = date,
+                            isSelected = date == selectedDay,
+                            isToday = date == today,
+                            eventColors = if (date != null) eventColorsByDay[date].orEmpty() else emptyList(),
+                            dayEvents = if (date != null) eventsByDay[date].orEmpty() else emptyList(),
+                            onSelectDay = onSelectDay,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Column(modifier = modifier.fillMaxWidth()) {
+            cells.chunked(7).forEach { week ->
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    week.forEach { cell ->
+                        val date = cell.date
+                        DayCell(
+                            date = date,
+                            isSelected = date == selectedDay,
+                            isToday = date == today,
+                            eventColors = if (date != null) eventColorsByDay[date].orEmpty() else emptyList(),
+                            onSelectDay = onSelectDay,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullPageDayCell(
+    date: LocalDate?,
+    isSelected: Boolean,
+    isToday: Boolean,
+    eventColors: List<Int>,
+    dayEvents: List<Event>,
+    onSelectDay: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val cellShape = RoundedCornerShape(8.dp)
+    val cellBg = when {
+        date == null -> Color.Transparent
+        isSelected -> colorScheme.primaryContainer.copy(alpha = 0.35f)
+        else -> colorScheme.surfaceVariant.copy(alpha = 0.18f)
+    }
+    val borderMod = when {
+        date == null -> Modifier
+        isSelected -> Modifier.border(1.5.dp, colorScheme.primary, cellShape)
+        isToday -> Modifier.border(1.5.dp, colorScheme.primary.copy(alpha = 0.75f), cellShape)
+        else -> Modifier.border(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.35f), cellShape)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(cellShape)
+            .then(borderMod)
+            .background(cellBg)
+            .clickable(enabled = date != null) { date?.let(onSelectDay) }
+            .padding(horizontal = 2.dp, vertical = 3.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        if (date != null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val badgeBg = when {
+                    isSelected -> colorScheme.primary
+                    isToday -> colorScheme.primaryContainer
+                    else -> Color.Transparent
+                }
+                val dayTextColor = when {
+                    isSelected -> colorScheme.onPrimary
+                    isToday -> colorScheme.primary
+                    else -> colorScheme.onSurface
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = date.dayOfMonth.toString(),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Normal,
+                        ),
+                        color = dayTextColor,
                     )
+                }
+
+                if (eventColors.isNotEmpty()) {
+                    EventDots(
+                        colors = eventColors,
+                        isSelected = false,
+                    )
+                }
+
+                if (dayEvents.isNotEmpty()) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(1.5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 1.dp),
+                    ) {
+                        dayEvents.take(3).forEach { ev ->
+                            val evColorInt = if (ev.color != null && ev.color != 0) ev.color else 0xFF4285F4.toInt()
+                            val evColor = Color(evColorInt)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(evColor.copy(alpha = 0.22f))
+                                    .padding(horizontal = 2.dp, vertical = 1.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.dp)
+                                        .height(9.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(evColor),
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Text(
+                                    text = ev.title.ifBlank { "Event" },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 8.sp,
+                                        lineHeight = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (dayEvents.size > 3) {
+                            Text(
+                                text = "+${dayEvents.size - 3}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                            )
+                        }
+                    }
                 }
             }
         }

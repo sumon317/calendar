@@ -42,6 +42,9 @@ class CalendarViewModel(
     private val _viewMode = MutableStateFlow(CalendarViewMode.Month)
     val viewMode: StateFlow<CalendarViewMode> = _viewMode.asStateFlow()
 
+    private val _isFullPageCalendar = MutableStateFlow(false)
+    val isFullPageCalendar: StateFlow<Boolean> = _isFullPageCalendar.asStateFlow()
+
     private val _themeMode = MutableStateFlow(repository.getThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
@@ -88,6 +91,14 @@ class CalendarViewModel(
 
     fun setViewMode(mode: CalendarViewMode) {
         _viewMode.value = mode
+    }
+
+    fun setFullPageCalendar(fullPage: Boolean) {
+        _isFullPageCalendar.value = fullPage
+    }
+
+    fun toggleFullPageCalendar() {
+        _isFullPageCalendar.update { !it }
     }
 
     fun checkPermissions() {

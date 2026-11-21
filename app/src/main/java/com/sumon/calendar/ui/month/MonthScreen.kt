@@ -4,14 +4,21 @@ import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +41,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -61,12 +71,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.abs
 import com.sumon.calendar.R
 import com.sumon.calendar.data.DeviceCalendar
 import com.sumon.calendar.data.Event
@@ -107,6 +120,7 @@ fun MonthScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val viewMode by viewModel.viewMode.collectAsStateWithLifecycle()
+    val isFullPageCalendar by viewModel.isFullPageCalendar.collectAsStateWithLifecycle()
     val activeDetail by viewModel.activeDetail.collectAsStateWithLifecycle()
     val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -116,12 +130,10 @@ fun MonthScreen(
 
     val today = remember { LocalDate.now() }
     val weekStart = remember { WeekFields.of(Locale.getDefault()).firstDayOfWeek }
-    val cells = remember(state.month, weekStart) { buildMonthCells(state.month, weekStart) }
     val weekdayNames = remember(weekStart) { weekdayLabels(weekStart, Locale.getDefault()) }
-    val eventColorsByDay = remember(state.monthEvents) {
-        val map = mutableMapOf<LocalDate, MutableList<Int>>()
+    val eventsByDay = remember(state.monthEvents) {
+        val map = mutableMapOf<LocalDate, MutableList<Event>>()
         state.monthEvents.forEach { event ->
-            val color = if (event.color != null && event.color != 0) event.color else 0xFF4285F4.toInt()
             val start = event.startDate
             val effectiveEndDate = if (!event.isAllDay && event.endTime == LocalTime.MIN && event.endDate.isAfter(event.startDate)) {
                 event.endDate.minusDays(1)
@@ -132,11 +144,18 @@ fun MonthScreen(
             val cappedEnd = if (start.plusDays(90).isBefore(end)) start.plusDays(90) else end
             var curr = start
             while (!curr.isAfter(cappedEnd)) {
-                map.getOrPut(curr) { mutableListOf() }.add(color)
+                map.getOrPut(curr) { mutableListOf() }.add(event)
                 curr = curr.plusDays(1)
             }
         }
         map
+    }
+    val eventColorsByDay = remember(eventsByDay) {
+        eventsByDay.mapValues { (_, list) ->
+            list.map { event ->
+                if (event.color != null && event.color != 0) event.color else 0xFF4285F4.toInt()
+            }
+        }
     }
     val dateFormatter = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     val timeFormatter = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
@@ -269,57 +288,104 @@ fun MonthScreen(
             // View Content Switcher
             when (viewMode) {
                 CalendarViewMode.Month -> {
-                    // Month navigation header
-                    MonthHeader(
-                        month = state.month,
-                        onPrevious = viewModel::previousMonth,
-                        onNext = viewModel::nextMonth,
-                        onSelectMonth = { pickingMonth = true },
-                        onSelectYear = { pickingYear = true },
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .calendarSwipeGesture(
+                                onSwipeLeft = viewModel::nextMonth,
+                                onSwipeRight = viewModel::previousMonth,
+                                onSwipeUp = viewModel::toggleFullPageCalendar,
+                                onSwipeDown = viewModel::toggleFullPageCalendar,
+                            ),
+                    ) {
+                        // Month navigation header
+                        MonthHeader(
+                            month = state.month,
+                            onPrevious = viewModel::previousMonth,
+                            onNext = viewModel::nextMonth,
+                            onSelectMonth = { pickingMonth = true },
+                            onSelectYear = { pickingYear = true },
+                        )
 
-                    // Day-of-week header row (Mon, Tue, ...)
-                    WeekdayLabelRow(weekdayNames)
+                        // Day-of-week header row (Mon, Tue, ...)
+                        WeekdayLabelRow(weekdayNames)
 
-                    // 7xN Calendar grid
-                    MonthGrid(
-                        cells = cells,
-                        selectedDay = state.selectedDay,
-                        today = today,
-                        eventColorsByDay = eventColorsByDay,
-                        onSelectDay = viewModel::select,
-                    )
+                        // 7xN Calendar grid with horizontal month swipe animation
+                        AnimatedContent(
+                            targetState = state.month,
+                            transitionSpec = {
+                                if (targetState > initialState) {
+                                    (slideInHorizontally { width -> width } + fadeIn())
+                                        .togetherWith(slideOutHorizontally { width -> -width } + fadeOut())
+                                } else {
+                                    (slideInHorizontally { width -> -width } + fadeIn())
+                                        .togetherWith(slideOutHorizontally { width -> width } + fadeOut())
+                                }
+                            },
+                            modifier = if (isFullPageCalendar) {
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            } else {
+                                Modifier.fillMaxWidth()
+                            },
+                            label = "monthSwipeTransition",
+                        ) { targetMonth ->
+                            val monthCells = remember(targetMonth, weekStart) {
+                                buildMonthCells(targetMonth, weekStart)
+                            }
+                            MonthGrid(
+                                cells = monthCells,
+                                selectedDay = state.selectedDay,
+                                today = today,
+                                eventColorsByDay = eventColorsByDay,
+                                onSelectDay = viewModel::select,
+                                isFullPage = isFullPageCalendar,
+                                eventsByDay = eventsByDay,
+                            )
+                        }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        // Interactive drag handle / view mode toggle bar
+                        CalendarModeHandleBar(
+                            isFullPage = isFullPageCalendar,
+                            selectedDay = state.selectedDay,
+                            eventCount = state.dayEvents.size,
+                            dateFormatter = dateFormatter,
+                            onToggleMode = viewModel::toggleFullPageCalendar,
+                        )
 
-                    val allCalendarsDisabled = remember(state.calendars) {
-                        state.calendars.isNotEmpty() && state.calendars.none { it.isEnabled }
+                        if (!isFullPageCalendar) {
+                            val allCalendarsDisabled = remember(state.calendars) {
+                                state.calendars.isNotEmpty() && state.calendars.none { it.isEnabled }
+                            }
+
+                            // Day events list
+                            DaySection(
+                                date = state.selectedDay,
+                                events = state.dayEvents,
+                                dateFormatter = dateFormatter,
+                                timeFormatter = timeFormatter,
+                                allCalendarsDisabled = allCalendarsDisabled,
+                                onOpenSettings = onOpenSettings,
+                                onEventClick = { event ->
+                                    val zone = ZoneId.systemDefault()
+                                    val begin = if (event.isAllDay) {
+                                        event.startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                                    } else {
+                                        event.startDate.atTime(event.startTime ?: LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+                                    }
+                                    val end = if (event.isAllDay) {
+                                        event.endDate.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                                    } else {
+                                        event.endDate.atTime(event.endTime ?: LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+                                    }
+                                    viewModel.openEventDetail(event.id, begin, end)
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
-
-                    // Day events list
-                    DaySection(
-                        date = state.selectedDay,
-                        events = state.dayEvents,
-                        dateFormatter = dateFormatter,
-                        timeFormatter = timeFormatter,
-                        allCalendarsDisabled = allCalendarsDisabled,
-                        onOpenSettings = onOpenSettings,
-                        onEventClick = { event ->
-                            val zone = ZoneId.systemDefault()
-                            val begin = if (event.isAllDay) {
-                                event.startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-                            } else {
-                                event.startDate.atTime(event.startTime ?: LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
-                            }
-                            val end = if (event.isAllDay) {
-                                event.endDate.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-                            } else {
-                                event.endDate.atTime(event.endTime ?: LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
-                            }
-                            viewModel.openEventDetail(event.id, begin, end)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
                 }
 
                 CalendarViewMode.Week -> {
@@ -834,6 +900,121 @@ private fun WeekdayLabelRow(labels: List<String>) {
 }
 
 @Composable
+private fun Modifier.calendarSwipeGesture(
+    onSwipeLeft: () -> Unit,
+    onSwipeRight: () -> Unit,
+    onSwipeUp: () -> Unit,
+    onSwipeDown: () -> Unit,
+): Modifier {
+    val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val currentOnSwipeRight by rememberUpdatedState(onSwipeRight)
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentOnSwipeDown by rememberUpdatedState(onSwipeDown)
+
+    return this.pointerInput(Unit) {
+        val thresholdPx = 42.dp.toPx()
+        var totalDx = 0f
+        var totalDy = 0f
+        detectDragGestures(
+            onDragStart = {
+                totalDx = 0f
+                totalDy = 0f
+            },
+            onDrag = { change, dragAmount ->
+                change.consume()
+                totalDx += dragAmount.x
+                totalDy += dragAmount.y
+            },
+            onDragEnd = {
+                if (abs(totalDx) > abs(totalDy) && abs(totalDx) > thresholdPx) {
+                    if (totalDx < 0f) {
+                        currentOnSwipeLeft()
+                    } else {
+                        currentOnSwipeRight()
+                    }
+                } else if (abs(totalDy) > abs(totalDx) && abs(totalDy) > thresholdPx) {
+                    if (totalDy < 0f) {
+                        currentOnSwipeUp()
+                    } else {
+                        currentOnSwipeDown()
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CalendarModeHandleBar(
+    isFullPage: Boolean,
+    selectedDay: LocalDate,
+    eventCount: Int,
+    dateFormatter: DateTimeFormatter,
+    onToggleMode: () -> Unit,
+) {
+    Surface(
+        color = if (isFullPage) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        } else {
+            Color.Transparent
+        },
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggleMode),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = if (isFullPage) 6.dp else 4.dp, horizontal = 12.dp),
+        ) {
+            // Pill handle
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
+            )
+            if (isFullPage) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    val summary = if (eventCount > 0) {
+                        "${selectedDay.format(dateFormatter)} · $eventCount event${if (eventCount > 1) "s" else ""}"
+                    } else {
+                        "${selectedDay.format(dateFormatter)} · Swipe up for events"
+                    }
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 6.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DaySection(
     date: LocalDate,
     events: List<Event>,
@@ -896,11 +1077,15 @@ private fun DaySection(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
         } else {
+            val listState = rememberLazyListState()
+            val canScroll = listState.canScrollForward || listState.canScrollBackward
             LazyColumn(
+                state = listState,
+                userScrollEnabled = canScroll,
                 modifier = Modifier.padding(horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(events, key = { it.id }) { event ->
+                items(events, key = { "${it.id}-${it.startDate}-${it.startTime}" }) { event ->
                     EventCard(
                         event = event,
                         timeFormatter = timeFormatter,

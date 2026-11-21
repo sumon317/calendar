@@ -2,6 +2,7 @@ package com.sumon.calendar.ui.day
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,11 +36,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -100,11 +104,35 @@ fun DayScreen(
 
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault()) }
 
+    val currentOnPreviousDay by rememberUpdatedState(onPreviousDay)
+    val currentOnNextDay by rememberUpdatedState(onNextDay)
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isCompact = maxWidth < 380.dp
         val rulerWidth = if (isCompact) 42.dp else 52.dp
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    val thresholdPx = 48.dp.toPx()
+                    var totalDx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDx = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDx += dragAmount
+                        },
+                        onDragEnd = {
+                            if (totalDx < -thresholdPx) {
+                                currentOnNextDay()
+                            } else if (totalDx > thresholdPx) {
+                                currentOnPreviousDay()
+                            }
+                        },
+                    )
+                },
+        ) {
             // Day Navigation Header
             Surface(
                 color = MaterialTheme.colorScheme.surface,

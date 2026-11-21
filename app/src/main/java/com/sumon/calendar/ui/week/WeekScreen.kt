@@ -2,6 +2,7 @@ package com.sumon.calendar.ui.week
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,11 +36,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -114,12 +118,36 @@ fun WeekScreen(
 
     val monthYearFormatter = remember { DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault()) }
 
+    val currentOnPreviousWeek by rememberUpdatedState(onPreviousWeek)
+    val currentOnNextWeek by rememberUpdatedState(onNextWeek)
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isCompact = maxWidth < 380.dp
         val rulerWidth = if (isCompact) 36.dp else 44.dp
         val dayCircleSize = if (isCompact) 24.dp else 28.dp
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    val thresholdPx = 48.dp.toPx()
+                    var totalDx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDx = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDx += dragAmount
+                        },
+                        onDragEnd = {
+                            if (totalDx < -thresholdPx) {
+                                currentOnNextWeek()
+                            } else if (totalDx > thresholdPx) {
+                                currentOnPreviousWeek()
+                            }
+                        },
+                    )
+                },
+        ) {
             // Week Navigation Header
             Surface(
                 color = MaterialTheme.colorScheme.surface,
