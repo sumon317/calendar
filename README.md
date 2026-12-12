@@ -16,7 +16,7 @@ Built with Kotlin and Jetpack Compose (Material 3). Connects directly to the And
 - **Customizable Themes & OLED Mode**: 7 designer color palettes (Material You, Nordic Frost, Catppuccin, Everforest, Tokyo Night, Rosé Pine, Warm Paper) and 4 modes (System, Light, Dark, OLED Pitch Black).
 - **Graceful Permissions**: Clear in-app permission banner and runtime permission handling for `READ_CALENDAR` and `WRITE_CALENDAR`.
 
-Status: version 1.1.5 in development, including the full Calendula feature set listed in [plan.md](plan.md) — see the Unreleased section of [CHANGELOG.md](CHANGELOG.md), the releases page and the release runbook in [RELEASING.md](RELEASING.md).
+Status: v1.1.6 released, including the full Calendula feature set listed in [plan.md](plan.md) — see [CHANGELOG.md](CHANGELOG.md), the releases page and the release runbook in [RELEASING.md](RELEASING.md).
 
 ## Development
 

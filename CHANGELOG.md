@@ -6,6 +6,8 @@ semver-ish, and every entry corresponds to a GitHub release.
 
 ## [Unreleased]
 
+## [1.1.6] — 2026-12-12
+
 ### Added
 
 - Full Calendula feature set (see `plan.md` for the inventory): week / 3-day
@@ -49,6 +51,7 @@ semver-ish, and every entry corresponds to a GitHub release.
 
 ### Fixed
 
+- Fixed the views-in-switcher chips wrapping mid-word (Agenda) and the confusing battery-optimisation status label (“Not optimised” → “Ignored”).
 - Single-occurrence edits and imported exception occurrences of local
   series: the system provider only expands exceptions correctly for series
   carrying a sync id, which local calendars never receive, so other
