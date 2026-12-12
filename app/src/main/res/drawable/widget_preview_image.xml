@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fallback preview for launchers that cannot show a preview layout. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="110dp"
+    android:viewportWidth="160"
+    android:viewportHeight="110">
+    <path
+        android:fillColor="#FFE1DFFF"
+        android:pathData="M14,0h132a14,14 0 0,1 14,14v82a14,14 0 0,1 -14,14h-132a14,14 0 0,1 -14,-14v-82a14,14 0 0,1 14,-14z" />
+    <path
+        android:fillColor="#FF15114F"
+        android:pathData="M16,14h60v8h-60z" />
+    <path
+        android:fillColor="#FF4A4678"
+        android:pathData="M16,30h110v5h-110z M16,42h90v5h-90z M16,54h100v5h-100z M16,66h70v5h-70z M16,78h96v5h-96z" />
+    <path
+        android:fillColor="#FF3F4FBF"
+        android:pathData="M12,30h3v5h-3z M12,42h3v5h-3z M12,54h3v5h-3z M12,66h3v5h-3z M12,78h3v5h-3z" />
+</vector>

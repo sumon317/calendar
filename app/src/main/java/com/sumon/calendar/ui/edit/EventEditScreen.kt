@@ -1,5 +1,10 @@
 package com.sumon.calendar.ui.edit
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,186 +25,279 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import com.sumon.calendar.R
 import com.sumon.calendar.data.DeviceCalendar
+import com.sumon.calendar.data.contacts.ContactLookup
+import com.sumon.calendar.data.settings.AppSettings
+import com.sumon.calendar.domain.AccessLevel
+import com.sumon.calendar.domain.Attendee
+import com.sumon.calendar.domain.AttendeeRelationship
+import com.sumon.calendar.domain.AttendeeStatus
+import com.sumon.calendar.domain.AttendeeType
+import com.sumon.calendar.domain.Availability
 import com.sumon.calendar.domain.EventForm
-import com.sumon.calendar.domain.RecurrenceEnd
-import com.sumon.calendar.domain.RecurrenceFreq
+import com.sumon.calendar.domain.EventStatus
 import com.sumon.calendar.domain.RecurringWriteScope
-import com.sumon.calendar.domain.SimpleRecurrence
+import com.sumon.calendar.domain.SetTimeReminder
 import com.sumon.calendar.domain.parseSimpleRecurrence
+import com.sumon.calendar.ui.common.recurrenceText
 import com.sumon.calendar.domain.toRRule
+import com.sumon.calendar.ui.common.Formatters
+import com.sumon.calendar.ui.common.ColorPickerDialog
+import com.sumon.calendar.ui.common.colorFor
+import com.sumon.calendar.ui.common.leadTimeLabel
+import com.sumon.calendar.ui.common.pickerMillisToLocalDate
+import com.sumon.calendar.ui.common.rememberDateFormatter
+import com.sumon.calendar.ui.common.rememberTimeFormatter
+import com.sumon.calendar.ui.common.toPickerMillis
+import com.sumon.calendar.ui.month.FIRST_YEAR
+import com.sumon.calendar.ui.month.LAST_YEAR
+import com.sumon.calendar.ui.month.scopeLabel
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import kotlinx.coroutines.launch
 
-private const val MILLIS_PER_DAY = 86_400_000L
+/** Reminder presets: minutes before, up to three weeks. */
+private val REMINDER_PRESETS = listOf(0, 5, 10, 15, 30, 60, 120, 1440, 2880, 4320, 5760, 7200, 10080, 20160, 30240)
 
-private fun LocalDate.toPickerMillis(): Long = toEpochDay() * MILLIS_PER_DAY
-
-private fun pickerMillisToLocalDate(millis: Long): LocalDate =
-    Instant.ofEpochMilli(millis).atOffset(ZoneOffset.UTC).toLocalDate()
-
+/**
+ * The event editor: every field the provider stores (guests, colour, time
+ * zone, availability, visibility, status), a full recurrence picker,
+ * reminders at a set time, and a guard against overwriting an event that
+ * changed elsewhere while it was open.
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EventEditScreen(
     initialForm: EventForm,
+    originalForm: EventForm,
     calendars: List<DeviceCalendar>,
+    settings: AppSettings,
+    is24Hour: Boolean,
+    firstDayOfWeek: DayOfWeek,
+    onDraftChange: (EventForm) -> Unit,
     onDismiss: () -> Unit,
     onSave: (EventForm, RecurringWriteScope) -> Unit,
-    modifier: Modifier = Modifier,
+    onCheckConflict: suspend (Long, Long) -> Boolean,
 ) {
-    var title by remember { mutableStateOf(initialForm.title) }
-    var description by remember { mutableStateOf(initialForm.description) }
-    var location by remember { mutableStateOf(initialForm.location) }
-
-    var isAllDay by remember { mutableStateOf(initialForm.isAllDay) }
-    var startDate by remember { mutableStateOf(initialForm.startDateTime.toLocalDate()) }
-    var startTime by remember { mutableStateOf(initialForm.startDateTime.toLocalTime()) }
-    var endDate by remember { mutableStateOf(initialForm.endDateTime.toLocalDate()) }
-    var endTime by remember { mutableStateOf(initialForm.endDateTime.toLocalTime()) }
-
-    var selectedCalendarId by remember {
-        mutableStateOf(
-            if (initialForm.calendarId > 0) initialForm.calendarId
-            else calendars.firstOrNull()?.id ?: 1L,
-        )
+    var form by remember { mutableStateOf(initialForm) }
+    fun update(next: EventForm) {
+        form = next
+        onDraftChange(next)
     }
 
-    var reminders by remember { mutableStateOf(initialForm.reminders.ifEmpty { listOf(10) }) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val dateFormatter = rememberDateFormatter()
+    val timeFormatter = rememberTimeFormatter(is24Hour)
+    val isNew = originalForm.eventId == null || originalForm.eventId <= 0
+    val isRecurringSeries = originalForm.isRecurring && !originalForm.isException
+    val dirty = form != originalForm
+    val defaultDuration = settings.defaultDurationMinutes
 
-    // Recurrence parsing
-    val initialSimple = remember(initialForm.rrule) {
-        initialForm.rrule?.let { parseSimpleRecurrence(it) }
-    }
-    var repeatFreq by remember { mutableStateOf(initialSimple?.freq) }
-    var repeatInterval by remember { mutableIntStateOf(initialSimple?.interval ?: 1) }
-    var weeklyDays by remember { mutableStateOf(initialSimple?.byDays ?: emptySet()) }
-    var repeatEnd by remember { mutableStateOf<RecurrenceEnd>(initialSimple?.end ?: RecurrenceEnd.Never) }
-
-    // Dialog state
-    var showStartDatePicker by remember { mutableStateOf(false) }
+    var showStartPicker by remember { mutableStateOf(false) }
+    var showEndPicker by remember { mutableStateOf(false) }
     var showStartTimePicker by remember { mutableStateOf(false) }
-    var showEndDatePicker by remember { mutableStateOf(false) }
     var showEndTimePicker by remember { mutableStateOf(false) }
-    var showCalendarDropdown by remember { mutableStateOf(false) }
-    var showRepeatDropdown by remember { mutableStateOf(false) }
-    var showAddReminderDropdown by remember { mutableStateOf(false) }
+    var showCalendarMenu by remember { mutableStateOf(false) }
+    var showRecurrence by remember { mutableStateOf(false) }
+    var showReminderMenu by remember { mutableStateOf(false) }
+    var showCustomReminder by remember { mutableStateOf(false) }
+    var showSetTimeReminder by remember { mutableStateOf(false) }
+    var showColorPicker by remember { mutableStateOf(false) }
+    var showTimeZonePicker by remember { mutableStateOf(false) }
+    var showAddGuest by remember { mutableStateOf(false) }
     var showScopeDialog by remember { mutableStateOf(false) }
-
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault()) }
-    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
-
-    val isEditingExisting = initialForm.eventId != null && initialForm.eventId > 0
-    val isRecurringSeries = isEditingExisting && !initialForm.rrule.isNullOrBlank()
-
-    fun buildCurrentForm(): EventForm {
-        val rruleString = if (repeatFreq != null) {
-            SimpleRecurrence(
-                freq = repeatFreq!!,
-                interval = repeatInterval,
-                end = repeatEnd,
-                byDays = if (repeatFreq == RecurrenceFreq.Weekly) weeklyDays else emptySet(),
-            ).toRRule()
-        } else {
-            null
-        }
-
-        return initialForm.copy(
-            calendarId = selectedCalendarId,
-            title = title,
-            description = description,
-            location = location,
-            startDateTime = LocalDateTime.of(startDate, if (isAllDay) LocalTime.MIDNIGHT else startTime),
-            endDateTime = LocalDateTime.of(endDate, if (isAllDay) LocalTime.MIDNIGHT else endTime),
-            isAllDay = isAllDay,
-            rrule = rruleString,
-            reminders = reminders,
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var pendingSave by remember { mutableStateOf<Pair<EventForm, RecurringWriteScope>?>(null) }
+    var showConflict by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    var contactMessage by remember { mutableStateOf<String?>(null) }
+    var showMore by remember {
+        mutableStateOf(
+            originalForm.availability != Availability.Busy ||
+                originalForm.accessLevel != AccessLevel.Default ||
+                originalForm.status != EventStatus.Confirmed,
         )
+    }
+
+    // New events open ready to type.
+    val titleFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (isNew && settings.focusTitleOnNewEvent) runCatching { titleFocus.requestFocus() }
+    }
+
+    fun requestDismiss() {
+        if (dirty) showDiscardDialog = true else onDismiss()
+    }
+    BackHandler(onBack = ::requestDismiss)
+
+    val startDate = form.startDateTime.toLocalDate()
+    val startTime = form.startDateTime.toLocalTime()
+    val endDate = form.endDateTime.toLocalDate()
+    val endTime = form.endDateTime.toLocalTime()
+    val currentRule = form.rrule?.let { parseSimpleRecurrence(it) }
+    val customRule = form.rrule != null && currentRule == null
+    val calendar = calendars.firstOrNull { it.id == form.calendarId }
+    val endInvalid = !form.isAllDay && !form.endDateTime.isAfter(form.startDateTime)
+
+    /** The form as saved: all-day events carry whole days only. */
+    fun normalized(): EventForm {
+        if (!form.isAllDay) {
+            return if (form.endDateTime.isAfter(form.startDateTime)) {
+                form
+            } else {
+                form.copy(endDateTime = form.startDateTime.plusMinutes(defaultDuration.toLong()))
+            }
+        }
+        val start = startDate
+        val end = if (endDate.isBefore(start)) start else endDate
+        return form.copy(
+            title = form.title.trim(),
+            startDateTime = start.atStartOfDay(),
+            endDateTime = end.atStartOfDay(),
+            timezone = "UTC",
+        )
+    }
+
+    fun save(scopeType: RecurringWriteScope) {
+        val built = normalized()
+        val eventId = originalForm.eventId
+        if (eventId == null || eventId <= 0) {
+            onSave(built, scopeType)
+            return
+        }
+        // The stored start when the editor opened; a mismatch means another app changed it.
+        val loadedStart = if (originalForm.isAllDay) {
+            originalForm.startDateTime.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        } else {
+            val zone = runCatching { ZoneId.of(originalForm.timezone) }.getOrDefault(ZoneId.systemDefault())
+            originalForm.startDateTime.atZone(zone).toInstant().toEpochMilli()
+        }
+        checking = true
+        scope.launch {
+            val conflict = onCheckConflict(eventId, loadedStart)
+            checking = false
+            if (conflict) {
+                pendingSave = built to scopeType
+                showConflict = true
+            } else {
+                onSave(built, scopeType)
+            }
+        }
+    }
+
+    // Contact picker for guests (needs READ_CONTACTS to read the address)
+    val pickContact = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val contact = ContactLookup.read(context, uri)
+                val email = contact?.email
+                if (contact == null || email == null) {
+                    contactMessage = context.getString(R.string.guest_no_email)
+                } else {
+                    update(form.copy(attendees = form.attendees + Attendee(name = contact.name.ifBlank { email }, email = email)))
+                }
+            }
+        }
+    }
+    val contactPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pickContact.launch(null)
     }
 
     Scaffold(
-        modifier = modifier,
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = if (isEditingExisting) "Edit event" else "New event",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        text = stringResource(if (isNew) R.string.new_event else R.string.edit_event),
+                        fontWeight = FontWeight.SemiBold,
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onDismiss) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
+                    IconButton(onClick = ::requestDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close))
                     }
                 },
                 actions = {
                     Button(
                         onClick = {
-                            if (isRecurringSeries) {
-                                showScopeDialog = true
-                            } else {
-                                onSave(buildCurrentForm(), RecurringWriteScope.AllEvents)
-                            }
+                            if (isRecurringSeries) showScopeDialog = true else save(RecurringWriteScope.AllEvents)
                         },
-                        enabled = title.isNotBlank(),
+                        enabled = form.title.isNotBlank() && !checking,
                         modifier = Modifier.padding(end = 8.dp),
                     ) {
-                        Text("Save")
+                        if (checking) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(stringResource(R.string.save))
+                        }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
             )
         },
     ) { innerPadding ->
@@ -209,605 +307,754 @@ fun EventEditScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Title Field
             OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("Title") },
-                placeholder = { Text("Add title") },
+                value = form.title,
+                onValueChange = { update(form.copy(title = it)) },
+                label = { Text(stringResource(R.string.title_label)) },
+                placeholder = { Text(stringResource(R.string.add_title)) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(titleFocus),
                 shape = RoundedCornerShape(12.dp),
             )
 
-            // Calendar Selector Row
-            val selectedCalendar = calendars.firstOrNull { it.id == selectedCalendarId }
-                ?: calendars.firstOrNull()
+            // Calendar
             Box(modifier = Modifier.fillMaxWidth()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showCalendarDropdown = true },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                EditorRow(
+                    icon = {
                         Box(
                             modifier = Modifier
-                                .size(14.dp)
+                                .size(16.dp)
                                 .clip(CircleShape)
-                                .background(Color(selectedCalendar?.color ?: 0xFF4285F4.toInt())),
+                                .background(colorFor(calendar?.color)),
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = selectedCalendar?.displayName ?: "Calendar",
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                            )
-                            if (!selectedCalendar?.accountName.isNullOrBlank()) {
-                                Text(
-                                    text = selectedCalendar!!.accountName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null)
-                    }
+                    },
+                    title = calendar?.displayName ?: stringResource(R.string.calendar),
+                    subtitle = calendar?.accountName?.takeIf { it.isNotBlank() },
+                    trailing = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                    onClick = { showCalendarMenu = true },
+                )
+                val options = buildList {
+                    addAll(calendars.filter { it.isEnabled })
+                    calendar?.takeIf { current -> current.isEnabled.not() && none { it.id == current.id } }?.let { add(0, it) }
                 }
-
-                DropdownMenu(
-                    expanded = showCalendarDropdown,
-                    onDismissRequest = { showCalendarDropdown = false },
-                ) {
-                    calendars.forEach { cal ->
+                DropdownMenu(expanded = showCalendarMenu, onDismissRequest = { showCalendarMenu = false }) {
+                    options.forEach { option ->
                         DropdownMenuItem(
                             text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(
                                         modifier = Modifier
                                             .size(12.dp)
                                             .clip(CircleShape)
-                                            .background(Color(cal.color)),
+                                            .background(colorFor(option.color)),
                                     )
+                                    Spacer(Modifier.width(10.dp))
                                     Column {
-                                        Text(cal.displayName, fontWeight = FontWeight.Medium)
-                                        Text(cal.accountName, style = MaterialTheme.typography.labelSmall)
+                                        Text(option.displayName, fontWeight = FontWeight.Medium)
+                                        if (option.accountName.isNotBlank()) {
+                                            Text(option.accountName, style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                 }
                             },
                             onClick = {
-                                selectedCalendarId = cal.id
-                                showCalendarDropdown = false
+                                showCalendarMenu = false
+                                update(form.copy(calendarId = option.id))
                             },
                         )
                     }
                 }
             }
 
-            // All-day Switch
+            // All day
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Schedule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Text("All day", style = MaterialTheme.typography.bodyLarge)
-                }
+                EditorIcon(Icons.Default.Schedule)
+                Text(stringResource(R.string.all_day_switch), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 Switch(
-                    checked = isAllDay,
+                    checked = form.isAllDay,
                     onCheckedChange = { checked ->
-                        isAllDay = checked
+                        update(
+                            if (checked) {
+                                form.copy(
+                                    isAllDay = true,
+                                    startDateTime = startDate.atStartOfDay(),
+                                    endDateTime = (if (endDate.isBefore(startDate)) startDate else endDate).atStartOfDay(),
+                                )
+                            } else {
+                                val start = LocalTime.of(9, 0)
+                                form.copy(
+                                    isAllDay = false,
+                                    startDateTime = LocalDateTime.of(startDate, start),
+                                    endDateTime = LocalDateTime.of(
+                                        if (endDate.isAfter(startDate)) endDate else startDate,
+                                        start.plusMinutes(defaultDuration.toLong()),
+                                    ),
+                                    timezone = if (form.timezone == "UTC") ZoneId.systemDefault().id else form.timezone,
+                                )
+                            },
+                        )
                     },
                 )
             }
 
-            // Date & Time Selectors
+            // Start / end
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Starts row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { showStartDatePicker = true },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text(
-                            text = dateFormatter.format(startDate),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.starts),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(48.dp),
+                    )
+                    OutlinedButton(onClick = { showStartPicker = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text(dateFormatter.format(startDate), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (!isAllDay) {
-                        OutlinedButton(
-                            onClick = { showStartTimePicker = true },
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text(
-                                text = timeFormatter.format(startTime),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    if (!form.isAllDay) {
+                        OutlinedButton(onClick = { showStartTimePicker = true }, shape = RoundedCornerShape(10.dp)) {
+                            Text(timeFormatter.format(startTime))
                         }
                     }
                 }
-
-                // Ends row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { showEndDatePicker = true },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text(
-                            text = dateFormatter.format(endDate),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.ends),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (endInvalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(48.dp),
+                    )
+                    OutlinedButton(onClick = { showEndPicker = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text(dateFormatter.format(endDate), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (!isAllDay) {
-                        OutlinedButton(
-                            onClick = { showEndTimePicker = true },
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text(
-                                text = timeFormatter.format(endTime),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    if (!form.isAllDay) {
+                        OutlinedButton(onClick = { showEndTimePicker = true }, shape = RoundedCornerShape(10.dp)) {
+                            Text(timeFormatter.format(endTime))
                         }
                     }
+                }
+                if (endInvalid) {
+                    Text(
+                        text = stringResource(R.string.end_before_start),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(start = 56.dp),
+                    )
                 }
             }
 
-            // Recurrence Section
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Repeat,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Text("Repeat", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium))
-                }
-
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = { showRepeatDropdown = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val repeatLabel = when (repeatFreq) {
-                                null -> "Does not repeat"
-                                RecurrenceFreq.Daily -> if (repeatInterval == 1) "Daily" else "Every $repeatInterval days"
-                                RecurrenceFreq.Weekly -> if (repeatInterval == 1) "Weekly" else "Every $repeatInterval weeks"
-                                RecurrenceFreq.Monthly -> if (repeatInterval == 1) "Monthly" else "Every $repeatInterval months"
-                                RecurrenceFreq.Yearly -> if (repeatInterval == 1) "Yearly" else "Every $repeatInterval years"
-                            }
-                            Text(repeatLabel)
-                            Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null)
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = showRepeatDropdown,
-                        onDismissRequest = { showRepeatDropdown = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Does not repeat") },
-                            onClick = {
-                                repeatFreq = null
-                                showRepeatDropdown = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Daily") },
-                            onClick = {
-                                repeatFreq = RecurrenceFreq.Daily
-                                repeatInterval = 1
-                                showRepeatDropdown = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Weekly") },
-                            onClick = {
-                                repeatFreq = RecurrenceFreq.Weekly
-                                repeatInterval = 1
-                                if (weeklyDays.isEmpty()) {
-                                    weeklyDays = setOf(startDate.dayOfWeek)
-                                }
-                                showRepeatDropdown = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Monthly") },
-                            onClick = {
-                                repeatFreq = RecurrenceFreq.Monthly
-                                repeatInterval = 1
-                                showRepeatDropdown = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Yearly") },
-                            onClick = {
-                                repeatFreq = RecurrenceFreq.Yearly
-                                repeatInterval = 1
-                                showRepeatDropdown = false
-                            },
-                        )
-                    }
-                }
-
-                // If Weekly: Weekday buttons
-                if (repeatFreq == RecurrenceFreq.Weekly) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        val weekdays = listOf(
-                            DayOfWeek.MONDAY to "M",
-                            DayOfWeek.TUESDAY to "T",
-                            DayOfWeek.WEDNESDAY to "W",
-                            DayOfWeek.THURSDAY to "T",
-                            DayOfWeek.FRIDAY to "F",
-                            DayOfWeek.SATURDAY to "S",
-                            DayOfWeek.SUNDAY to "S",
-                        )
-                        weekdays.forEach { (dow, label) ->
-                            val isSelected = dow in weeklyDays
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clickable {
-                                        weeklyDays = if (isSelected) {
-                                            if (weeklyDays.size > 1) weeklyDays - dow else weeklyDays
-                                        } else {
-                                            weeklyDays + dow
-                                        }
-                                    },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = label,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            // Time zone (timed events only)
+            if (!form.isAllDay) {
+                EditorRow(
+                    icon = { EditorIcon(Icons.Default.Public) },
+                    title = zoneLabel(form.timezone),
+                    subtitle = stringResource(R.string.time_zone),
+                    onClick = { showTimeZonePicker = true },
+                )
             }
 
-            // Reminders Section
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Notifications,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Text("Reminders", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium))
-                }
+            // Repeat
+            EditorRow(
+                icon = { EditorIcon(Icons.Default.Repeat) },
+                title = when {
+                    currentRule != null -> recurrenceText(LocalContext.current, currentRule)
+                        .replaceFirstChar { it.uppercase() }
+                    customRule -> stringResource(R.string.repeat_rule_custom)
+                    else -> stringResource(R.string.does_not_repeat)
+                },
+                subtitle = if (form.rrule != null) stringResource(R.string.repeat) else null,
+                trailing = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                onClick = { showRecurrence = true },
+            )
 
+            // Reminders
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    EditorIcon(Icons.Default.Notifications)
+                    Text(stringResource(R.string.reminders), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    reminders.forEach { min ->
-                        FilterChip(
+                    form.reminders.forEach { minutes ->
+                        InputChip(
                             selected = true,
-                            onClick = {
-                                reminders = reminders - min
-                            },
-                            label = { Text(reminderLabel(min)) },
+                            onClick = { update(form.copy(reminders = form.reminders - minutes)) },
+                            label = { Text(leadTimeLabel(minutes)) },
                             trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Remove",
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.remove_reminder), modifier = Modifier.size(16.dp))
                             },
                         )
                     }
-
+                    form.setTimeReminders.forEach { rule ->
+                        InputChip(
+                            selected = true,
+                            onClick = { update(form.copy(setTimeReminders = form.setTimeReminders - rule)) },
+                            label = { Text(setTimeReminderLabel(rule, is24Hour)) },
+                            leadingIcon = { Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            trailingIcon = {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.remove_reminder), modifier = Modifier.size(16.dp))
+                            },
+                        )
+                    }
                     Box {
-                        OutlinedButton(
-                            onClick = { showAddReminderDropdown = true },
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add")
-                        }
-
-                        DropdownMenu(
-                            expanded = showAddReminderDropdown,
-                            onDismissRequest = { showAddReminderDropdown = false },
-                        ) {
-                            val options = listOf(
-                                0 to "At time of event",
-                                5 to "5 minutes before",
-                                10 to "10 minutes before",
-                                15 to "15 minutes before",
-                                30 to "30 minutes before",
-                                60 to "1 hour before",
-                                1440 to "1 day before",
+                        AssistChip(
+                            onClick = { showReminderMenu = true },
+                            label = { Text(stringResource(R.string.add_reminder)) },
+                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        )
+                        DropdownMenu(expanded = showReminderMenu, onDismissRequest = { showReminderMenu = false }) {
+                            REMINDER_PRESETS.filter { it !in form.reminders }.forEach { minutes ->
+                                DropdownMenuItem(
+                                    text = { Text(leadTimeLabel(minutes)) },
+                                    onClick = {
+                                        showReminderMenu = false
+                                        update(form.copy(reminders = (form.reminders + minutes).sorted()))
+                                    },
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.reminder_custom)) },
+                                onClick = {
+                                    showReminderMenu = false
+                                    showCustomReminder = true
+                                },
                             )
-                            options.forEach { (mins, text) ->
-                                if (mins !in reminders) {
-                                    DropdownMenuItem(
-                                        text = { Text(text) },
-                                        onClick = {
-                                            reminders = (reminders + mins).sorted()
-                                            showAddReminderDropdown = false
-                                        },
-                                    )
-                                }
+                            if (!form.isAllDay) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.reminder_set_time)) },
+                                    onClick = {
+                                        showReminderMenu = false
+                                        showSetTimeReminder = true
+                                    },
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Location Field
+            // Colour
+            EditorRow(
+                icon = {
+                    if (form.color != null) {
+                        Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(Color(form.color!!)))
+                    } else {
+                        EditorIcon(Icons.Default.Palette)
+                    }
+                },
+                title = stringResource(R.string.color),
+                subtitle = stringResource(if (form.color == null) R.string.calendar_color else R.string.custom_color),
+                trailing = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                onClick = { showColorPicker = true },
+            )
+
+            // Guests
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    EditorIcon(Icons.Default.People)
+                    Text(stringResource(R.string.guests), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showAddGuest = true }) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.add_guest))
+                    }
+                }
+                contactMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                form.attendees.forEach { guest ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = guest.name.take(1).uppercase(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (guest.relationship == AttendeeRelationship.Organizer) {
+                                    "${guest.name} · ${stringResource(R.string.attendee_organizer)}"
+                                } else {
+                                    guest.name
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val email = guest.email
+                            if (!email.isNullOrBlank() && !email.equals(guest.name, ignoreCase = true)) {
+                                Text(
+                                    text = email,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (guest.relationship != AttendeeRelationship.Organizer) {
+                            IconButton(onClick = { update(form.copy(attendees = form.attendees - guest)) }) {
+                                Icon(Icons.Default.PersonRemove, contentDescription = stringResource(R.string.remove_guest))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Location & description
             OutlinedTextField(
-                value = location,
-                onValueChange = { location = it },
-                label = { Text("Location") },
-                placeholder = { Text("Add location") },
+                value = form.location,
+                onValueChange = { update(form.copy(location = it)) },
+                label = { Text(stringResource(R.string.location_label)) },
+                placeholder = { Text(stringResource(R.string.add_location)) },
+                leadingIcon = { Icon(Icons.Default.Place, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             )
-
-            // Description Field
             OutlinedTextField(
-                value = description,
-                onValueChange = { description = it },
-                label = { Text("Description") },
-                placeholder = { Text("Add notes or description") },
+                value = form.description,
+                onValueChange = { update(form.copy(description = it)) },
+                label = { Text(stringResource(R.string.description_label)) },
+                placeholder = { Text(stringResource(R.string.add_notes)) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null) },
                 minLines = 3,
-                maxLines = 6,
+                maxLines = 8,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             )
+
+            // Availability / visibility / status
+            EditorRow(
+                icon = { EditorIcon(Icons.Default.Tune) },
+                title = stringResource(R.string.more_options),
+                subtitle = "${availabilityLabel(form.availability)} · ${visibilityLabel(form.accessLevel)} · ${statusLabel(form.status)}",
+                trailing = {
+                    Icon(if (showMore) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                },
+                onClick = { showMore = !showMore },
+            )
+            if (showMore) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 34.dp)) {
+                    LabeledChoice(
+                        label = stringResource(R.string.availability),
+                        options = Availability.entries,
+                        selected = form.availability,
+                        optionLabel = { availabilityLabel(it) },
+                        onSelect = { update(form.copy(availability = it)) },
+                    )
+                    LabeledChoice(
+                        label = stringResource(R.string.visibility),
+                        options = AccessLevel.entries,
+                        selected = form.accessLevel,
+                        optionLabel = { visibilityLabel(it) },
+                        onSelect = { update(form.copy(accessLevel = it)) },
+                    )
+                    LabeledChoice(
+                        label = stringResource(R.string.status),
+                        options = EventStatus.entries,
+                        selected = form.status,
+                        optionLabel = { statusLabel(it) },
+                        onSelect = { update(form.copy(status = it)) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(32.dp))
         }
     }
 
-    // Pickers
-    if (showStartDatePicker) {
-        val dateState = rememberDatePickerState(initialSelectedDateMillis = startDate.toPickerMillis())
-        DatePickerDialog(
-            onDismissRequest = { showStartDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        dateState.selectedDateMillis?.let {
-                            val picked = pickerMillisToLocalDate(it)
-                            startDate = picked
-                            if (endDate.isBefore(picked)) endDate = picked
-                        }
-                        showStartDatePicker = false
+    // ---- Pickers ----
+    if (showStartPicker) {
+        DatePickerSheet(
+            initial = startDate,
+            onPick = { picked ->
+                showStartPicker = false
+                val durationMinutes = java.time.Duration.between(form.startDateTime, form.endDateTime).toMinutes()
+                    .takeIf { it > 0 } ?: defaultDuration.toLong()
+                update(
+                    if (form.isAllDay) {
+                        // Keep the number of days the event spans.
+                        val span = (endDate.toEpochDay() - startDate.toEpochDay()).coerceAtLeast(0)
+                        form.copy(
+                            startDateTime = picked.atStartOfDay(),
+                            endDateTime = picked.plusDays(span).atStartOfDay(),
+                        )
+                    } else {
+                        // Moving the start moves the end with it, keeping the duration.
+                        form.copy(
+                            startDateTime = LocalDateTime.of(picked, startTime),
+                            endDateTime = LocalDateTime.of(picked, startTime).plusMinutes(durationMinutes),
+                        )
                     },
-                ) { Text("OK") }
+                )
             },
-            dismissButton = {
-                TextButton(onClick = { showStartDatePicker = false }) { Text("Cancel") }
-            },
-        ) {
-            DatePicker(state = dateState)
-        }
+            onDismiss = { showStartPicker = false },
+        )
     }
-
-    if (showEndDatePicker) {
-        val dateState = rememberDatePickerState(initialSelectedDateMillis = endDate.toPickerMillis())
-        DatePickerDialog(
-            onDismissRequest = { showEndDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        dateState.selectedDateMillis?.let {
-                            val picked = pickerMillisToLocalDate(it)
-                            endDate = picked
-                            if (startDate.isAfter(picked)) startDate = picked
-                        }
-                        showEndDatePicker = false
-                    },
-                ) { Text("OK") }
+    if (showEndPicker) {
+        DatePickerSheet(
+            initial = endDate,
+            onPick = { picked ->
+                showEndPicker = false
+                update(
+                    form.copy(
+                        endDateTime = if (form.isAllDay) picked.atStartOfDay() else LocalDateTime.of(picked, endTime),
+                    ),
+                )
             },
-            dismissButton = {
-                TextButton(onClick = { showEndDatePicker = false }) { Text("Cancel") }
-            },
-        ) {
-            DatePicker(state = dateState)
-        }
+            onDismiss = { showEndPicker = false },
+        )
     }
-
     if (showStartTimePicker) {
-        val timeState = rememberTimePickerState(
-            initialHour = startTime.hour,
-            initialMinute = startTime.minute,
-            is24Hour = true,
+        TimePickerSheet(
+            initial = startTime,
+            is24Hour = is24Hour,
+            onPick = { picked ->
+                showStartTimePicker = false
+                val durationMinutes = java.time.Duration.between(form.startDateTime, form.endDateTime).toMinutes()
+                    .takeIf { it > 0 } ?: defaultDuration.toLong()
+                val start = LocalDateTime.of(startDate, picked)
+                update(form.copy(startDateTime = start, endDateTime = start.plusMinutes(durationMinutes)))
+            },
+            onDismiss = { showStartTimePicker = false },
         )
-        Dialog(onDismissRequest = { showStartTimePicker = false }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                modifier = Modifier.padding(16.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    TimePicker(state = timeState)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = { showStartTimePicker = false }) { Text("Cancel") }
-                        TextButton(
-                            onClick = {
-                                startTime = LocalTime.of(timeState.hour, timeState.minute)
-                                if (startDate == endDate && endTime.isBefore(startTime)) {
-                                    endTime = startTime.plusHours(1)
-                                }
-                                showStartTimePicker = false
-                            },
-                        ) { Text("OK") }
-                    }
-                }
-            }
-        }
     }
-
     if (showEndTimePicker) {
-        val timeState = rememberTimePickerState(
-            initialHour = endTime.hour,
-            initialMinute = endTime.minute,
-            is24Hour = true,
+        TimePickerSheet(
+            initial = endTime,
+            is24Hour = is24Hour,
+            onPick = { picked ->
+                showEndTimePicker = false
+                update(form.copy(endDateTime = LocalDateTime.of(endDate, picked)))
+            },
+            onDismiss = { showEndTimePicker = false },
         )
-        Dialog(onDismissRequest = { showEndTimePicker = false }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                modifier = Modifier.padding(16.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    TimePicker(state = timeState)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = { showEndTimePicker = false }) { Text("Cancel") }
-                        TextButton(
-                            onClick = {
-                                endTime = LocalTime.of(timeState.hour, timeState.minute)
-                                showEndTimePicker = false
-                            },
-                        ) { Text("OK") }
-                    }
-                }
-            }
-        }
     }
-
-    if (showScopeDialog) {
-        var chosenScope by remember { mutableStateOf(RecurringWriteScope.ThisEvent) }
-        AlertDialog(
-            onDismissRequest = { showScopeDialog = false },
-            title = { Text("Save recurring event") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Which occurrences would you like to update?")
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { chosenScope = RecurringWriteScope.ThisEvent },
-                    ) {
-                        RadioButton(
-                            selected = chosenScope == RecurringWriteScope.ThisEvent,
-                            onClick = { chosenScope = RecurringWriteScope.ThisEvent },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Only this event")
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { chosenScope = RecurringWriteScope.ThisAndFollowing },
-                    ) {
-                        RadioButton(
-                            selected = chosenScope == RecurringWriteScope.ThisAndFollowing,
-                            onClick = { chosenScope = RecurringWriteScope.ThisAndFollowing },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("This and following events")
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { chosenScope = RecurringWriteScope.AllEvents },
-                    ) {
-                        RadioButton(
-                            selected = chosenScope == RecurringWriteScope.AllEvents,
-                            onClick = { chosenScope = RecurringWriteScope.AllEvents },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("All events in series")
-                    }
+    if (showRecurrence) {
+        RecurrencePickerDialog(
+            startDate = startDate,
+            initial = currentRule,
+            firstDayOfWeek = firstDayOfWeek,
+            custom = customRule,
+            onDone = { result ->
+                showRecurrence = false
+                when (result) {
+                    RecurrenceResult.KeepCustom -> Unit
+                    RecurrenceResult.None -> update(form.copy(rrule = null))
+                    is RecurrenceResult.Rule -> update(form.copy(rrule = result.rule.toRRule()))
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showScopeDialog = false
-                        onSave(buildCurrentForm(), chosenScope)
-                    },
-                ) {
-                    Text("Save")
+            onDismiss = { showRecurrence = false },
+        )
+    }
+    if (showCustomReminder) {
+        CustomReminderDialog(
+            onPick = { minutes ->
+                showCustomReminder = false
+                update(form.copy(reminders = (form.reminders + minutes).distinct().sorted()))
+            },
+            onDismiss = { showCustomReminder = false },
+        )
+    }
+    if (showSetTimeReminder) {
+        SetTimeReminderDialog(
+            initial = null,
+            is24Hour = is24Hour,
+            onPick = { rule ->
+                showSetTimeReminder = false
+                update(form.copy(setTimeReminders = (form.setTimeReminders + rule).distinct()))
+            },
+            onDismiss = { showSetTimeReminder = false },
+        )
+    }
+    if (showColorPicker) {
+        ColorPickerDialog(
+            title = stringResource(R.string.color),
+            current = form.color,
+            recent = settings.recentEventColors,
+            noneLabel = stringResource(R.string.calendar_color),
+            onPickNone = {
+                showColorPicker = false
+                update(form.copy(color = null))
+            },
+            onPick = { color ->
+                showColorPicker = false
+                update(form.copy(color = color))
+            },
+            onDismiss = { showColorPicker = false },
+        )
+    }
+    if (showTimeZonePicker) {
+        TimeZonePickerDialog(
+            current = form.timezone,
+            onPick = { zone ->
+                showTimeZonePicker = false
+                // Same wall-clock time, read in the new zone.
+                update(form.copy(timezone = zone))
+            },
+            onDismiss = { showTimeZonePicker = false },
+        )
+    }
+    if (showAddGuest) {
+        AddGuestDialog(
+            onPickContact = {
+                showAddGuest = false
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                    pickContact.launch(null)
+                } else {
+                    contactPermission.launch(Manifest.permission.READ_CONTACTS)
                 }
+            },
+            onAdd = { name, email ->
+                showAddGuest = false
+                if (form.attendees.none { it.email.equals(email, ignoreCase = true) }) {
+                    update(
+                        form.copy(
+                            attendees = form.attendees + Attendee(
+                                name = name,
+                                email = email,
+                                status = AttendeeStatus.NeedsAction,
+                                relationship = AttendeeRelationship.Attendee,
+                                type = AttendeeType.Required,
+                            ),
+                        ),
+                    )
+                }
+            },
+            onDismiss = { showAddGuest = false },
+        )
+    }
+    if (showScopeDialog) {
+        ScopeDialog(
+            title = stringResource(R.string.save_recurring_title),
+            message = stringResource(R.string.save_recurring_message),
+            onDismiss = { showScopeDialog = false },
+            onSelect = { chosen ->
+                showScopeDialog = false
+                save(chosen)
+            },
+        )
+    }
+    if (showConflict) {
+        AlertDialog(
+            onDismissRequest = { showConflict = false },
+            title = { Text(stringResource(R.string.conflict_title)) },
+            text = { Text(stringResource(R.string.conflict_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showConflict = false
+                    pendingSave?.let { (formToSave, scopeType) -> onSave(formToSave, scopeType) }
+                }) { Text(stringResource(R.string.overwrite)) }
             },
             dismissButton = {
-                TextButton(onClick = { showScopeDialog = false }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { showConflict = false }) { Text(stringResource(R.string.keep_editing)) }
+            },
+        )
+    }
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text(stringResource(R.string.discard_changes)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardDialog = false
+                    onDismiss()
+                }) { Text(stringResource(R.string.discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) { Text(stringResource(R.string.keep_editing)) }
             },
         )
     }
 }
 
-private fun reminderLabel(minutes: Int): String = when (minutes) {
-    0 -> "At time of event"
-    5 -> "5m before"
-    10 -> "10m before"
-    15 -> "15m before"
-    30 -> "30m before"
-    60 -> "1h before"
-    1440 -> "1d before"
-    else -> "${minutes}m before"
+/** Icon / texts row used throughout the editor; tappable when [onClick] is set. */
+@Composable
+fun EditorRow(
+    icon: @Composable () -> Unit,
+    title: String,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) { icon() }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
+fun EditorIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+}
+
+/** A short label with a row of single-choice chips. */
+@Composable
+fun <T> LabeledChoice(
+    label: String,
+    options: List<T>,
+    selected: T,
+    optionLabel: @Composable (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { option ->
+                FilterChipLike(text = optionLabel(option), selected = option == selected, onClick = { onSelect(option) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipLike(text: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+fun availabilityLabel(value: Availability): String = when (value) {
+    Availability.Busy -> stringResource(R.string.availability_busy)
+    Availability.Free -> stringResource(R.string.availability_free)
+    Availability.Tentative -> stringResource(R.string.availability_tentative)
+}
+
+@Composable
+fun visibilityLabel(value: AccessLevel): String = when (value) {
+    AccessLevel.Default -> stringResource(R.string.visibility_default)
+    AccessLevel.Public -> stringResource(R.string.visibility_public)
+    AccessLevel.Private -> stringResource(R.string.visibility_private)
+    AccessLevel.Confidential -> stringResource(R.string.visibility_confidential)
+}
+
+@Composable
+fun statusLabel(value: EventStatus): String = when (value) {
+    EventStatus.Confirmed -> stringResource(R.string.status_confirmed)
+    EventStatus.Tentative -> stringResource(R.string.status_tentative)
+    EventStatus.Cancelled -> stringResource(R.string.status_cancelled)
+}
+
+/** "Only this event / This and following / All events". */
+@Composable
+fun ScopeDialog(
+    title: String,
+    message: String,
+    onDismiss: () -> Unit,
+    onSelect: (RecurringWriteScope) -> Unit,
+) {
+    var chosen by remember { mutableStateOf(RecurringWriteScope.ThisEvent) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(message)
+                Spacer(Modifier.height(8.dp))
+                RecurringWriteScope.entries.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { chosen = option }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.RadioButton(selected = chosen == option, onClick = { chosen = option })
+                        Spacer(Modifier.width(8.dp))
+                        Text(scopeLabel(option))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSelect(chosen) }) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DatePickerSheet(initial: LocalDate, onPick: (LocalDate) -> Unit, onDismiss: () -> Unit) {
+    // The provider stores years far outside the picker's default 1900–2100 range.
+    val dateState = rememberDatePickerState(
+        initialSelectedDateMillis = initial.toPickerMillis(),
+        yearRange = FIRST_YEAR..LAST_YEAR,
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = {
+                dateState.selectedDateMillis?.let { onPick(pickerMillisToLocalDate(it)) } ?: onDismiss()
+            }) { Text(stringResource(R.string.ok)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    ) {
+        DatePicker(state = dateState)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimePickerSheet(initial: LocalTime, is24Hour: Boolean, onPick: (LocalTime) -> Unit, onDismiss: () -> Unit) {
+    val timeState = androidx.compose.material3.rememberTimePickerState(
+        initialHour = initial.hour,
+        initialMinute = initial.minute,
+        is24Hour = is24Hour,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.TimePicker(state = timeState)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onPick(LocalTime.of(timeState.hour, timeState.minute)) }) {
+                Text(stringResource(R.string.ok))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press menu of the launcher icon. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_add"
+        android:shortcutId="new_event"
+        android:shortcutLongLabel="@string/shortcut_new_event_long"
+        android:shortcutShortLabel="@string/shortcut_new_event">
+        <intent
+            android:action="com.sumon.calendar.action.NEW_EVENT"
+            android:targetClass="com.sumon.calendar.MainActivity"
+            android:targetPackage="com.sumon.calendar" />
+    </shortcut>
+</shortcuts>

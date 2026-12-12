@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Crash logs and shared .ics files, both written under filesDir/ -->
+    <files-path name="crash" path="crash/" />
+    <files-path name="shared" path="shared/" />
+    <cache-path name="cache" path="." />
+</paths>

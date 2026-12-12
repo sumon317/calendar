@@ -318,6 +318,7 @@ fun ColorScheme.toOledScheme(): ColorScheme = this.copy(
 fun CalendarTheme(
     palette: ColorPalettePreset = ColorPalettePreset.DYNAMIC,
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    font: com.sumon.calendar.data.settings.FontChoice = com.sumon.calendar.data.settings.FontChoice.System,
     content: @Composable () -> Unit,
 ) {
     val systemInDark = isSystemInDarkTheme()
@@ -349,7 +350,7 @@ fun CalendarTheme(
 
     MaterialTheme(
         colorScheme = finalScheme,
-        typography = Typography,
+        typography = typographyFor(font),
         content = content,
     )
 }

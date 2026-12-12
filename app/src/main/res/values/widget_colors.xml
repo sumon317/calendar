@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixed light palette used only by the static widget previews in the launcher's picker. -->
+<resources>
+    <color name="widget_preview_text">#FF15114F</color>
+    <color name="widget_preview_variant">#FF4A4678</color>
+    <color name="widget_preview_accent">#FF3F4FBF</color>
+</resources>

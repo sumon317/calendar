@@ -1,7 +1,9 @@
 package com.sumon.calendar.ui.search
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +20,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,135 +36,160 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sumon.calendar.R
 import com.sumon.calendar.domain.EventInstance
+import com.sumon.calendar.ui.common.Formatters
+import com.sumon.calendar.ui.common.rememberHaptics
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import java.time.format.FormatStyle
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Full-text search over titles, places and notes. A long press starts a
+ * multi-selection whose events can be deleted together.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     query: String,
     results: List<EventInstance>,
+    is24Hour: Boolean,
     onQueryChanged: (String) -> Unit,
     onEventClick: (EventInstance) -> Unit,
+    onDeleteSelected: (Collection<Long>) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
+    val haptics = rememberHaptics()
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    val selecting = selectedIds.isNotEmpty()
+    val timeFormatter = remember(is24Hour) { Formatters.time(is24Hour) }
+    val dateFormatter = remember { Formatters.date(FormatStyle.MEDIUM) }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
     }
+    // Results that vanished (deleted) must not stay selected.
+    LaunchedEffect(results) {
+        val ids = results.map { it.eventId }.toSet()
+        if (selectedIds.any { it !in ids }) selectedIds = selectedIds.intersect(ids)
+    }
+
+    fun toggle(eventId: Long) {
+        selectedIds = if (eventId in selectedIds) selectedIds - eventId else selectedIds + eventId
+    }
+
+    BackHandler(enabled = selecting) { selectedIds = emptySet() }
 
     Scaffold(
         modifier = modifier,
         topBar = {
-            TopAppBar(
-                title = {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = onQueryChanged,
-                        placeholder = { Text("Search events, places, notes...") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                        ),
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                        )
-                    }
-                },
-                actions = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChanged("") }) {
-                            Icon(imageVector = Icons.Default.Close, contentDescription = "Clear")
+            if (selecting) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.exit_selection))
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
+                    },
+                    title = {
+                        Text(
+                            text = pluralStringResource(R.plurals.selected_count, selectedIds.size, selectedIds.size),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    actions = {
+                        val allSelected = results.isNotEmpty() && results.all { it.eventId in selectedIds }
+                        IconButton(onClick = {
+                            selectedIds = if (allSelected) emptySet() else results.map { it.eventId }.toSet()
+                        }) {
+                            Icon(
+                                imageVector = if (allSelected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                contentDescription = stringResource(R.string.select_all),
+                            )
+                        }
+                        IconButton(onClick = { confirmDelete = true }) {
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete_selected))
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = onQueryChanged,
+                            placeholder = { Text(stringResource(R.string.search_hint)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                        }
+                    },
+                    actions = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { onQueryChanged("") }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear_search))
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                )
+            }
         },
     ) { innerPadding ->
         if (query.isBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(56.dp),
-                    )
-                    Text(
-                        text = "Search across your calendar events",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            EmptyState(
+                modifier = Modifier.padding(innerPadding),
+                icon = Icons.Default.Search,
+                text = stringResource(R.string.search_empty),
+            )
         } else if (results.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SearchOff,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(56.dp),
-                    )
-                    Text(
-                        text = "No events found matching \"$query\"",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            EmptyState(
+                modifier = Modifier.padding(innerPadding),
+                icon = Icons.Default.SearchOff,
+                text = stringResource(R.string.search_no_results, query),
+            )
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -168,63 +199,134 @@ fun SearchScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(results, key = { "${it.eventId}-${it.startEpochMillis}" }) { event ->
-                    SearchResultRow(event = event, onClick = { onEventClick(event) })
+                    val isSelected = event.eventId in selectedIds
+                    SearchResultRow(
+                        event = event,
+                        dateText = remember(event.startEpochMillis, event.isAllDay) {
+                            val zone = if (event.isAllDay) ZoneOffset.UTC else ZoneId.systemDefault()
+                            dateFormatter.format(Instant.ofEpochMilli(event.startEpochMillis).atZone(zone).toLocalDate())
+                        },
+                        timeText = if (event.isAllDay) {
+                            stringResource(R.string.all_day)
+                        } else {
+                            val zone = ZoneId.systemDefault()
+                            val start = Instant.ofEpochMilli(event.startEpochMillis).atZone(zone).toLocalTime()
+                            val end = Instant.ofEpochMilli(event.endEpochMillis).atZone(zone).toLocalTime()
+                            "${timeFormatter.format(start)} – ${timeFormatter.format(end)}"
+                        },
+                        selected = isSelected,
+                        selecting = selecting,
+                        onClick = {
+                            if (selecting) toggle(event.eventId) else onEventClick(event)
+                        },
+                        onLongClick = {
+                            haptics.tick()
+                            toggle(event.eventId)
+                        },
+                    )
                 }
             }
         }
     }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.delete_selected)) },
+            text = {
+                Text(
+                    stringResource(R.string.delete_selected_message) + "\n\n" +
+                        pluralStringResource(R.plurals.selected_count, selectedIds.size, selectedIds.size),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        val ids = selectedIds
+                        selectedIds = emptySet()
+                        onDeleteSelected(ids)
+                    },
+                ) {
+                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
 }
 
 @Composable
+private fun EmptyState(modifier: Modifier, icon: ImageVector, text: String) {
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.size(56.dp),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun SearchResultRow(
     event: EventInstance,
+    dateText: String,
+    timeText: String,
+    selected: Boolean,
+    selecting: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
-    val zone = ZoneId.systemDefault()
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault()) }
-    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
-
-    val startInstant = Instant.ofEpochMilli(event.startEpochMillis)
-    val endInstant = Instant.ofEpochMilli(event.endEpochMillis)
-
-    val dateText: String
-    val timeText: String
-
-    if (event.isAllDay) {
-        val startDate = startInstant.atZone(ZoneOffset.UTC).toLocalDate()
-        dateText = dateFormatter.format(startDate)
-        timeText = "All day"
-    } else {
-        val startZoned = startInstant.atZone(zone)
-        val endZoned = endInstant.atZone(zone)
-        dateText = dateFormatter.format(startZoned.toLocalDate())
-        timeText = "${timeFormatter.format(startZoned.toLocalTime())} – ${timeFormatter.format(endZoned.toLocalTime())}"
-    }
-
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            },
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 5.dp, height = 40.dp)
-                    .clip(RoundedCornerShape(2.5.dp))
-                    .background(Color(event.color)),
-            )
+            if (selecting) {
+                Icon(
+                    imageVector = if (selected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(width = 5.dp, height = 40.dp)
+                        .clip(RoundedCornerShape(2.5.dp))
+                        .background(Color(event.color)),
+                )
+            }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = event.title.ifBlank { "(Untitled Event)" },
+                    text = event.title.ifBlank { stringResource(R.string.untitled_event) },
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,

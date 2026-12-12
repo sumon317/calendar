@@ -8,47 +8,72 @@ import android.content.Intent
 import android.os.Build
 import android.provider.CalendarContract
 import com.sumon.calendar.data.LocalCalendarRepository
-import java.time.Instant
-import java.time.LocalTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/**
+ * Arms one exact alarm per upcoming reminder trigger. Alarms fire
+ * [ReminderReceiver], which posts the notification and calls back here so the
+ * window of armed triggers always reaches [ReminderPlanner.WINDOW] ahead.
+ */
 object ReminderAlarmScheduler {
-    private const val ALARM_REQUEST_CODE = 0x4321
 
-    fun scheduleExactAlarm(
+    private const val HORIZON_MILLIS = 7 * 24 * 3600_000L
+
+    private fun requestCodeFor(eventId: Long, beginMillis: Long, minutesBefore: Int): Int {
+        var h = eventId.hashCode()
+        h = 31 * h + java.lang.Long.hashCode(beginMillis)
+        h = 31 * h + minutesBefore
+        return h and 0x7FFFFFFF
+    }
+
+    private fun fireIntent(context: Context, eventId: Long, beginMillis: Long, minutesBefore: Int): Intent =
+        Intent(context, ReminderReceiver::class.java).apply {
+            action = ReminderReceiver.ACTION_FIRE_REMINDER
+            putExtra(ReminderReceiver.EXTRA_EVENT_ID, eventId)
+            putExtra(ReminderReceiver.EXTRA_BEGIN_MILLIS, beginMillis)
+            putExtra(ReminderReceiver.EXTRA_MINUTES_BEFORE, minutesBefore)
+        }
+
+    fun scheduleTrigger(context: Context, trigger: ReminderTrigger) {
+        setAlarm(context, trigger.atMillis, fireIntent(context, trigger.eventId, trigger.beginMillis, trigger.minutesBefore))
+    }
+
+    /** Re-fires a reminder [snoozeMinutes] from now. */
+    fun scheduleSnooze(context: Context, eventId: Long, beginMillis: Long, snoozeMinutes: Int) {
+        val at = System.currentTimeMillis() + snoozeMinutes * 60_000L
+        val intent = fireIntent(context, eventId, beginMillis, SNOOZE_TAG).apply {
+            putExtra(ReminderReceiver.EXTRA_IS_SNOOZE, true)
+        }
+        setAlarm(context, at, intent, requestCodeFor(eventId, beginMillis, SNOOZE_TAG))
+    }
+
+    /** Negative tag reserved for snoozed re-fires. */
+    const val SNOOZE_TAG = -9000
+
+    private fun setAlarm(
         context: Context,
         triggerAtMillis: Long,
-        eventId: Long,
-        title: String,
-        timeText: String,
-        location: String?,
-        beginMillis: Long,
+        intent: Intent,
+        requestCode: Int = requestCodeFor(
+            intent.getLongExtra(ReminderReceiver.EXTRA_EVENT_ID, 0L),
+            intent.getLongExtra(ReminderReceiver.EXTRA_BEGIN_MILLIS, 0L),
+            intent.getIntExtra(ReminderReceiver.EXTRA_MINUTES_BEFORE, 0),
+        ),
     ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, ReminderReceiver::class.java).apply {
-            action = ReminderReceiver.ACTION_FIRE_REMINDER
-            putExtra("EXTRA_EVENT_ID", eventId)
-            putExtra("EXTRA_TITLE", title)
-            putExtra("EXTRA_TIME_TEXT", timeText)
-            putExtra("EXTRA_LOCATION", location)
-            putExtra("EXTRA_BEGIN_MILLIS", beginMillis)
-        }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
-            ALARM_REQUEST_CODE,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (alarmManager.canScheduleExactAlarms()) {
-                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-                } else {
-                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+                // Without the exact-alarm permission the system batches alarms
+                // in doze; still far better than missing the reminder.
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
             } else {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
             }
@@ -59,38 +84,48 @@ object ReminderAlarmScheduler {
         }
     }
 
-    suspend fun rescheduleUpcomingReminders(context: Context) {
+    suspend fun rescheduleUpcomingReminders(context: Context) = withContext(Dispatchers.IO) {
         val repo = LocalCalendarRepository(context)
-        if (!repo.hasPermissions()) return
+        if (repo.hasPermissions()) {
+            val settings = repo.settings
+            val now = System.currentTimeMillis()
+            val upcoming = queryUpcoming(context, repo, now, now + HORIZON_MILLIS)
+            val triggers = ReminderPlanner.plan(
+                events = upcoming,
+                now = now,
+                zone = ZoneId.systemDefault(),
+                disabledCalendarIds = settings.getDisabledCalendarIds(),
+                notifications = settings.perCalendarNotifications,
+                setTimeRules = settings.setTimeReminders,
+                calendarDefaults = settings.perCalendarDefaults,
+            )
+            triggers.take(ReminderPlanner.WINDOW).forEach { scheduleTrigger(context, it) }
+        }
+        DailySummaryScheduler.reschedule(context)
+    }
 
-        val now = System.currentTimeMillis()
-        val horizon = now + 48 * 3600 * 1000L // Next 48 hours
-
-        val disabledIds = repo.getDisabledCalendarIds()
+    /** Instances starting inside the window, each with its reminder minutes. */
+    private suspend fun queryUpcoming(
+        context: Context,
+        repo: LocalCalendarRepository,
+        fromMillis: Long,
+        toMillis: Long,
+    ): List<UpcomingEvent> {
         val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-        ContentUris.appendId(builder, now)
-        ContentUris.appendId(builder, horizon)
+        ContentUris.appendId(builder, fromMillis)
+        ContentUris.appendId(builder, toMillis)
 
         val projection = arrayOf(
             CalendarContract.Instances.EVENT_ID,
-            CalendarContract.Instances.TITLE,
             CalendarContract.Instances.BEGIN,
             CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY,
-            CalendarContract.Instances.EVENT_LOCATION,
             CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.SELF_ATTENDEE_STATUS,
+            CalendarContract.Instances.ORIGINAL_ID,
         )
-
-        data class Candidate(
-            val triggerMillis: Long,
-            val eventId: Long,
-            val title: String,
-            val timeText: String,
-            val location: String?,
-            val beginMillis: Long,
-        )
-
-        val candidates = mutableListOf<Candidate>()
+        val reminderCache = mutableMapOf<Long, List<Int>>()
+        val result = mutableListOf<UpcomingEvent>()
 
         try {
             context.contentResolver.query(
@@ -101,82 +136,70 @@ object ReminderAlarmScheduler {
                 "${CalendarContract.Instances.BEGIN} ASC",
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.EVENT_ID)
-                val titleCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.TITLE)
                 val beginCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.BEGIN)
                 val endCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.END)
                 val allDayCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ALL_DAY)
-                val locCol = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
-                val calIdCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.CALENDAR_ID)
-
-                val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
-                val zone = ZoneId.systemDefault()
+                val calCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.CALENDAR_ID)
+                val selfCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.SELF_ATTENDEE_STATUS)
+                val origCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ORIGINAL_ID)
 
                 while (cursor.moveToNext()) {
-                    val calId = cursor.getLong(calIdCol)
-                    if (calId in disabledIds) continue
-
                     val eventId = cursor.getLong(idCol)
-                    val title = cursor.getString(titleCol) ?: "Event"
-                    val begin = cursor.getLong(beginCol)
-                    val end = cursor.getLong(endCol)
-                    val isAllDay = cursor.getInt(allDayCol) == 1
-                    val location = if (locCol != -1) cursor.getString(locCol) else null
-
-                    // Query reminders for this event
-                    val reminderMinutes = queryReminderMinutes(context, eventId) ?: 10 // Default 10 min
-                    val triggerMillis = begin - (reminderMinutes * 60 * 1000L)
-
-                    if (triggerMillis > now) {
-                        val timeText = if (isAllDay) {
-                            "All day"
-                        } else {
-                            val startLocal = Instant.ofEpochMilli(begin).atZone(zone).toLocalTime()
-                            val endLocal = Instant.ofEpochMilli(end).atZone(zone).toLocalTime()
-                            "${timeFormatter.format(startLocal)} - ${timeFormatter.format(endLocal)}"
-                        }
-
-                        candidates.add(
-                            Candidate(
-                                triggerMillis = triggerMillis,
-                                eventId = eventId,
-                                title = title,
-                                timeText = timeText,
-                                location = location,
-                                beginMillis = begin,
-                            )
-                        )
+                    // A modified occurrence keeps the master's reminders.
+                    val originalId = if (!cursor.isNull(origCol)) cursor.getLong(origCol) else eventId
+                    val masterMinutes = reminderCache.getOrPut(originalId) {
+                        repo.getReminderMinutesList(originalId)
                     }
+                    val ownMinutes = if (originalId == eventId) emptyList() else {
+                        reminderCache.getOrPut(eventId) { repo.getReminderMinutesList(eventId) }
+                    }
+                    result.add(
+                        UpcomingEvent(
+                            eventId = eventId,
+                            calendarId = cursor.getLong(calCol),
+                            beginMillis = cursor.getLong(beginCol),
+                            endMillis = cursor.getLong(endCol),
+                            isAllDay = cursor.getInt(allDayCol) == 1,
+                            isDeclined = cursor.getInt(selfCol) == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED,
+                            reminderMinutes = (masterMinutes + ownMinutes).distinct(),
+                        ),
+                    )
                 }
             }
         } catch (_: Exception) {}
-
-        val earliest = candidates.minByOrNull { it.triggerMillis } ?: return
-        scheduleExactAlarm(
-            context = context,
-            triggerAtMillis = earliest.triggerMillis,
-            eventId = earliest.eventId,
-            title = earliest.title,
-            timeText = earliest.timeText,
-            location = earliest.location,
-            beginMillis = earliest.beginMillis,
-        )
+        return result
     }
+}
 
-    private fun queryReminderMinutes(context: Context, eventId: Long): Int? {
+/** Arms the once-a-day "today's events" summary. */
+object DailySummaryScheduler {
+    private const val REQUEST_CODE = 0x51CE
+
+    fun reschedule(context: Context) {
+        val settings = LocalCalendarRepository(context).settings
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE,
+            Intent(context, DailySummaryReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (!settings.dailySummaryEnabled) {
+            alarmManager.cancel(pendingIntent)
+            return
+        }
+        val zone = ZoneId.systemDefault()
+        var next = java.time.LocalDate.now(zone).atTime(settings.dailySummaryTime).atZone(zone).toInstant().toEpochMilli()
+        if (next <= System.currentTimeMillis()) {
+            next = java.time.LocalDate.now(zone).plusDays(1).atTime(settings.dailySummaryTime)
+                .atZone(zone).toInstant().toEpochMilli()
+        }
         try {
-            context.contentResolver.query(
-                CalendarContract.Reminders.CONTENT_URI,
-                arrayOf(CalendarContract.Reminders.MINUTES),
-                "${CalendarContract.Reminders.EVENT_ID} = ?",
-                arrayOf(eventId.toString()),
-                "${CalendarContract.Reminders.MINUTES} ASC",
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val col = cursor.getColumnIndexOrThrow(CalendarContract.Reminders.MINUTES)
-                    return cursor.getInt(col)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pendingIntent)
+            } else {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pendingIntent)
             }
-        } catch (_: Exception) {}
-        return null
+        } catch (_: SecurityException) {}
     }
 }

@@ -1,23 +1,28 @@
 package com.sumon.calendar.ui.theme
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeConfigTest {
 
     @Test
-    fun `all color palette presets have valid names and previews`() {
+    fun `all color palette presets have their own strings and previews`() {
         assertEquals(7, ColorPalettePreset.entries.size)
 
         ColorPalettePreset.entries.forEach { preset ->
-            assertNotNull(preset.displayName)
-            assertNotNull(preset.subtitle)
-            assertNotNull(preset.previewAccent)
-            assertNotNull(preset.previewLightBackground)
-            assertNotNull(preset.previewDarkBackground)
+            assertTrue("${preset.name} needs a title", preset.titleRes != 0)
+            assertTrue("${preset.name} needs a subtitle", preset.subtitleRes != 0)
+            assertNotEquals("${preset.name} reuses its title as subtitle", preset.titleRes, preset.subtitleRes)
+            assertNotEquals(Color.Unspecified, preset.previewAccent)
+            assertNotEquals(Color.Unspecified, preset.previewLightBackground)
+            assertNotEquals(Color.Unspecified, preset.previewDarkBackground)
         }
+        // Every preset names itself.
+        assertEquals(ColorPalettePreset.entries.size, ColorPalettePreset.entries.map { it.titleRes }.toSet().size)
+        assertEquals(ColorPalettePreset.entries.size, ColorPalettePreset.entries.map { it.subtitleRes }.toSet().size)
     }
 
     @Test
@@ -38,7 +43,7 @@ class ThemeConfigTest {
         assertEquals(listOf("SYSTEM", "LIGHT", "DARK", "OLED"), modes)
         ThemeMode.entries.forEach { mode ->
             assertTrue(mode.titleRes != 0)
-            assertNotNull(mode.displayName)
         }
+        assertEquals(ThemeMode.entries.size, ThemeMode.entries.map { it.titleRes }.toSet().size)
     }
 }

@@ -4,6 +4,57 @@ All notable changes to calendar are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning is
 semver-ish, and every entry corresponds to a GitHub release.
 
+## [Unreleased]
+
+### Added
+
+- Full Calendula feature set (see `plan.md` for the inventory): week / 3-day
+  / day timelines with visible hours, hour height and pinch zoom, hour
+  lines/grid, dimmed past events, current-time line and long-press drag
+  drafting; configurable multi-day view, week numbers (off/automatic/ISO/US)
+  with tap-to-open, any week start day, run-of-days selection in month,
+  jump-to-date, navigation drawer with per-view calendar hiding, account
+  hide/show and calendar groups, and spring view transitions.
+- Event editor and details: guests from contacts, invitation replies,
+  per-event colour and time zone pickers, availability/visibility/status,
+  duplicate, move/copy between calendars, drag-to-reschedule with undo,
+  long-press copying, tappable phone numbers and rendered links, conflict
+  prompt on external changes, multi-select delete in search, and default
+  duration / default calendar / title-focus settings.
+- Recurrence picker with custom intervals, weekday selection, until/count
+  endings, live summary, next-dates preview and monthly-by-weekday rules.
+- Reminders: more presets, reminders at a set time, per-calendar
+  notification channels and sounds, per-calendar all-day reminder times
+  and default reminders, full-screen alarm with ringing, custom snooze,
+  one updated notification per event, daily summary, link/Maps actions,
+  and no reminders for declined invitations.
+- Nine home-screen widgets (Agenda, Month, Month + day, Today, Upcoming,
+  Week strip, Countdown, Date, Quick add) with per-widget settings and live
+  previews, editing from Settings → Widgets & tiles, a Quick Settings
+  "New event" tile and a launcher shortcut.
+- iCalendar: single-event share, opening/importing mislabelled files with
+  a review screen and duplicate skipping, bulk import, selected-calendar
+  export, exception occurrences (`RECURRENCE-ID`) kept on import and
+  export, automatic local backups and a settings backup/restore.
+- Calendars: create local calendars, contact-date calendars, hide per
+  view, read-only/unsynced marking and a custom colour picker.
+- Platform: intent handling for calendar links, "add to calendar", shared
+  text/files and selected text; per-app language (Android 13+) with a
+  locale configuration; launcher name and plain-icon choices; default
+  calendar app role; expressive motion and haptic settings; 12/24-hour
+  setting; custom fonts; an opt-in local crash log, a licences screen and
+  a six-step setup wizard. All user-facing text now lives in string
+  resources (English only; translations can be dropped in as resource
+  files).
+
+### Fixed
+
+- Single-occurrence edits and imported exception occurrences of local
+  series: the system provider only expands exceptions correctly for series
+  carrying a sync id, which local calendars never receive, so other
+  occurrences silently vanished. Local series are now given a sync id when
+  created or first exceptioned.
+
 ## [1.1.3-beta] — 2026-11-18
 
 ### Fixed

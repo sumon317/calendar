@@ -11,7 +11,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-const val ICS_PROD_ID: String = "-//Sumon//Calendar//EN"
+const val ICS_PROD_ID: String = "-//Calendar//EN"
 private const val ICS_CRLF = "\r\n"
 private val BASIC_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US)
 private val BASIC_DATETIME_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.US)
@@ -36,8 +36,45 @@ class IcsWriter(private val prodId: String = ICS_PROD_ID) {
         add("DTSTAMP:${dtStamp.toUtcBasic()}")
         add("SUMMARY:${escapeText(event.summary)}")
         appendTimes(event)
-        event.recurrenceRule?.takeIf { it.isNotBlank() }?.let {
-            add("RRULE:${it.removePrefix("RRULE:")}")
+        val isException = event.recurrenceIdMillis != null
+        event.recurrenceIdMillis?.let { original ->
+            // An exception keeps the series' UID and names the occurrence it replaces.
+            add(
+                if (event.recurrenceIdAllDay) {
+                    "RECURRENCE-ID;VALUE=DATE:" + BASIC_DATE_FORMAT.format(Instant.ofEpochMilli(original).atZone(ZoneOffset.UTC))
+                } else {
+                    "RECURRENCE-ID:" + Instant.ofEpochMilli(original).toUtcBasic()
+                },
+            )
+        }
+        // A changed occurrence is a single event; only a series carries a rule.
+        if (!isException) {
+            event.recurrenceRule?.takeIf { it.isNotBlank() }?.let {
+                add("RRULE:${it.removePrefix("RRULE:")}")
+            }
+        }
+        if (event.exDates.isNotEmpty()) {
+            add("EXDATE:" + event.exDates.sorted().joinToString(",") { Instant.ofEpochMilli(it).toUtcBasic() })
+        }
+        if (event.rDates.isNotEmpty()) {
+            add("RDATE:" + event.rDates.sorted().joinToString(",") { Instant.ofEpochMilli(it).toUtcBasic() })
+        }
+        event.attendees.forEach { attendee ->
+            val email = attendee.email ?: attendee.name
+            val partStat = when (attendee.status) {
+                com.sumon.calendar.domain.AttendeeStatus.Accepted -> "ACCEPTED"
+                com.sumon.calendar.domain.AttendeeStatus.Declined -> "DECLINED"
+                com.sumon.calendar.domain.AttendeeStatus.Tentative -> "TENTATIVE"
+                else -> "NEEDS-ACTION"
+            }
+            add("ATTENDEE;CN=${escapeText(attendee.name)};PARTSTAT=$partStat:mailto:$email")
+        }
+        event.color?.let { color ->
+            // RFC 7986 for modern clients, Apple's property (RGBA) for older ones.
+            val rgb = color and 0xFFFFFF
+            val alpha = (color ushr 24) and 0xFF
+            add("COLOR:" + String.format(Locale.US, "#%06X", rgb))
+            add("X-APPLE-CALENDAR-COLOR:" + String.format(Locale.US, "#%06X%02X", rgb, alpha))
         }
         event.location?.takeIf { it.isNotBlank() }?.let {
             add("LOCATION:${escapeText(it)}")

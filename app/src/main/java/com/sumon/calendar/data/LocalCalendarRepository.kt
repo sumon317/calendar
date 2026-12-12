@@ -18,6 +18,7 @@ import android.provider.CalendarContract
 import android.provider.Settings
 import androidx.core.content.edit
 import com.sumon.calendar.data.reminders.ReminderAlarmScheduler
+import com.sumon.calendar.data.settings.AppSettings
 import com.sumon.calendar.domain.AccessLevel
 import com.sumon.calendar.domain.Attendee
 import com.sumon.calendar.domain.AttendeeRelationship
@@ -35,7 +36,11 @@ import com.sumon.calendar.domain.Reminder
 import com.sumon.calendar.domain.ReminderMethod
 import com.sumon.calendar.domain.ics.IcsEvent
 import com.sumon.calendar.domain.ics.IcsParser
+import com.sumon.calendar.domain.ics.ParsedIcsEvent
 import com.sumon.calendar.domain.ics.IcsWriter
+import com.sumon.calendar.domain.ics.icsDurationMillis
+import com.sumon.calendar.domain.toUtcBasic
+import com.sumon.calendar.domain.rruleFromOccurrenceOnward
 import com.sumon.calendar.domain.rruleTruncatedAt
 import com.sumon.calendar.ui.theme.ColorPalettePreset
 import com.sumon.calendar.ui.theme.ThemeMode
@@ -52,6 +57,14 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
+
+/** What an import into one calendar would do. */
+data class ImportPreview(
+    val total: Int,
+    val duplicates: Int,
+    val firstStartMillis: Long?,
+    val lastEndMillis: Long?,
+)
 
 class LocalCalendarRepository(private val context: Context) {
 
@@ -174,12 +187,9 @@ class LocalCalendarRepository(private val context: Context) {
         }
     }
 
-    private val prefs = context.getSharedPreferences("calendar_settings", Context.MODE_PRIVATE)
+    val settings = AppSettings(context)
 
-    fun getDisabledCalendarIds(): Set<Long> {
-        val raw = prefs.getStringSet("disabled_calendar_ids", null) ?: emptySet()
-        return raw.mapNotNull { it.toLongOrNull() }.toSet()
-    }
+    fun getDisabledCalendarIds(): Set<Long> = settings.getDisabledCalendarIds()
 
     fun setCalendarEnabled(calendarId: Long, enabled: Boolean) {
         val current = getDisabledCalendarIds().toMutableSet()
@@ -188,42 +198,28 @@ class LocalCalendarRepository(private val context: Context) {
         } else {
             current.add(calendarId)
         }
-        prefs.edit {
-            putStringSet("disabled_calendar_ids", current.map { it.toString() }.toSet())
-        }
+        settings.setDisabledCalendarIds(current)
     }
 
     fun setAllCalendarsEnabled(calendars: List<DeviceCalendar>, enabled: Boolean) {
         val newDisabled = if (enabled) {
             emptySet()
         } else {
-            calendars.map { it.id.toString() }.toSet()
+            calendars.map { it.id }.toSet()
         }
-        prefs.edit {
-            putStringSet("disabled_calendar_ids", newDisabled)
-        }
+        settings.setDisabledCalendarIds(newDisabled)
     }
 
-    fun getThemeMode(): ThemeMode {
-        val saved = prefs.getString("theme_mode", null) ?: return ThemeMode.SYSTEM
-        return try {
-            ThemeMode.valueOf(saved)
-        } catch (_: IllegalArgumentException) {
-            ThemeMode.SYSTEM
-        }
-    }
+    fun getThemeMode(): ThemeMode = settings.themeMode
 
     fun setThemeMode(mode: ThemeMode) {
-        prefs.edit { putString("theme_mode", mode.name) }
+        settings.themeMode = mode
     }
 
-    fun getColorPalette(): ColorPalettePreset {
-        val saved = prefs.getString("color_palette", null)
-        return ColorPalettePreset.fromNameOrDefault(saved)
-    }
+    fun getColorPalette(): ColorPalettePreset = settings.colorPalette
 
     fun setColorPalette(palette: ColorPalettePreset) {
-        prefs.edit { putString("color_palette", palette.name) }
+        settings.colorPalette = palette
     }
 
     suspend fun getCalendars(): List<DeviceCalendar> = withContext(Dispatchers.IO) {
@@ -237,6 +233,7 @@ class LocalCalendarRepository(private val context: Context) {
             CalendarContract.Calendars.ACCOUNT_TYPE,
             CalendarContract.Calendars.CALENDAR_COLOR,
             CalendarContract.Calendars.IS_PRIMARY,
+            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
         )
         try {
             context.contentResolver.query(
@@ -252,6 +249,7 @@ class LocalCalendarRepository(private val context: Context) {
                 val accTypeCol = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.ACCOUNT_TYPE)
                 val colorCol = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.CALENDAR_COLOR)
                 val primaryCol = cursor.getColumnIndex(CalendarContract.Calendars.IS_PRIMARY)
+                val accessCol = cursor.getColumnIndex(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
@@ -265,6 +263,8 @@ class LocalCalendarRepository(private val context: Context) {
                             color = cursor.getInt(colorCol),
                             isPrimary = isPrimary,
                             isEnabled = id !in disabledIds,
+                            canModifyContents = accessCol == -1 || cursor.getInt(accessCol) >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR,
+                            isLocal = (cursor.getString(accTypeCol) ?: "") == CalendarContract.ACCOUNT_TYPE_LOCAL,
                         ),
                     )
                 }
@@ -324,6 +324,10 @@ class LocalCalendarRepository(private val context: Context) {
 
     suspend fun getOrCreateDefaultCalendarId(): Long = withContext(Dispatchers.IO) {
         val calendars = getCalendars()
+        val chosen = settings.defaultCalendarId
+        if (chosen != null && calendars.any { it.id == chosen && it.isEnabled }) {
+            return@withContext chosen
+        }
         val enabledCalendars = calendars.filter { it.isEnabled }.ifEmpty { calendars }
         val primary = enabledCalendars.firstOrNull { it.isPrimary }
         if (primary != null) return@withContext primary.id
@@ -549,6 +553,7 @@ class LocalCalendarRepository(private val context: Context) {
             CalendarContract.Events.EVENT_TIMEZONE,
             CalendarContract.Events.EVENT_COLOR,
             CalendarContract.Events.ORIGINAL_ID,
+            CalendarContract.Events.EXDATE,
         )
 
         var detail: EventDetail? = null
@@ -563,6 +568,7 @@ class LocalCalendarRepository(private val context: Context) {
                     val allDayCol = cursor.getColumnIndexOrThrow(CalendarContract.Events.ALL_DAY)
                     val orgCol = cursor.getColumnIndex(CalendarContract.Events.ORGANIZER)
                     val rruleCol = cursor.getColumnIndex(CalendarContract.Events.RRULE)
+                    val exDateCol = cursor.getColumnIndex(CalendarContract.Events.EXDATE)
                     val statusCol = cursor.getColumnIndex(CalendarContract.Events.STATUS)
                     val availCol = cursor.getColumnIndex(CalendarContract.Events.AVAILABILITY)
                     val accessCol = cursor.getColumnIndex(CalendarContract.Events.ACCESS_LEVEL)
@@ -579,6 +585,7 @@ class LocalCalendarRepository(private val context: Context) {
                     val rrule = if (rruleCol != -1) cursor.getString(rruleCol) else null
                     val timezone = if (tzCol != -1) cursor.getString(tzCol) else null
                     val isException = if (origIdCol != -1) !cursor.isNull(origIdCol) else false
+                    val masterId = if (isException && origIdCol != -1) cursor.getLong(origIdCol) else null
 
                     val rawStatus = if (statusCol != -1) cursor.getInt(statusCol) else CalendarContract.Events.STATUS_CONFIRMED
                     val status = when (rawStatus) {
@@ -602,14 +609,20 @@ class LocalCalendarRepository(private val context: Context) {
                         else -> AccessLevel.Default
                     }
 
-                    // Query calendar info
-                    val (calName, calColor, canModify) = queryCalendarInfo(calId)
-                    val eventColor = if (colorCol != -1 && !cursor.isNull(colorCol)) cursor.getInt(colorCol) else calColor
+                    val (calName, calColor, canModify, ownerAccount) = queryCalendarInfo(calId)
+                    val eventColor = if (colorCol != -1 && !cursor.isNull(colorCol)) cursor.getInt(colorCol) else null
 
                     // Query attendees
                     val attendees = queryAttendees(eventId)
-                    // Query reminders
+                    // Query reminders; set-time rules are stored app-side and only
+                    // approximated in the provider, so their rows are swapped back.
+                    val setTimeRules = settings.setTimeRemindersFor(eventId)
+                        .ifEmpty { masterId?.let { settings.setTimeRemindersFor(it) }.orEmpty() }
+                    val approximatedMinutes = setTimeRules.map { rule ->
+                        rule.toApproximateMinutes(if (isAllDay) 0 else EventInstance.startMinuteOf(beginMillis, timezone))
+                    }.toSet()
                     val reminders = queryReminders(eventId)
+                        .filterNot { it.minutes in approximatedMinutes }
 
                     val instance = EventInstance(
                         instanceId = 0L,
@@ -619,7 +632,7 @@ class LocalCalendarRepository(private val context: Context) {
                         startEpochMillis = beginMillis,
                         endEpochMillis = endMillis,
                         isAllDay = isAllDay,
-                        color = eventColor,
+                        color = eventColor ?: calColor,
                         location = location,
                         isRecurring = !rrule.isNullOrBlank(),
                         status = status,
@@ -631,14 +644,28 @@ class LocalCalendarRepository(private val context: Context) {
                         organizer = organizer,
                         attendees = attendees,
                         rrule = rrule,
+                        exDates = parseProviderExDates(
+                            if (exDateCol != -1 && !cursor.isNull(exDateCol)) cursor.getString(exDateCol) else null,
+                            timezone ?: "UTC",
+                        ).toSet(),
                         reminders = reminders,
+                        setTimeReminders = setTimeRules,
                         status = status,
                         availability = availability,
                         accessLevel = accessLevel,
                         eventTimezone = timezone,
+                        eventColor = eventColor,
+                        calendarColor = calColor,
                         calendarName = calName,
                         canModify = canModify,
                         isException = isException,
+                        masterId = masterId,
+                        // A reply bar makes sense for invitations, not for events the user organises.
+                        selfStatus = attendees.firstOrNull { guest ->
+                            ownerAccount != null && guest.email.equals(ownerAccount, ignoreCase = true)
+                        }?.status?.takeUnless {
+                            organizer != null && organizer.equals(ownerAccount, ignoreCase = true)
+                        },
                     )
                 }
             }
@@ -646,16 +673,20 @@ class LocalCalendarRepository(private val context: Context) {
         detail
     }
 
-    private fun queryCalendarInfo(calId: Long): Triple<String, Int, Boolean> {
+    private data class CalendarInfo(val name: String, val color: Int, val canModify: Boolean, val owner: String?)
+
+    private fun queryCalendarInfo(calId: Long): CalendarInfo {
         var name = "Calendar"
         var color = 0xFF4285F4.toInt()
         var canModify = true
+        var owner: String? = null
         try {
             val uri = ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calId)
             val proj = arrayOf(
                 CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
                 CalendarContract.Calendars.CALENDAR_COLOR,
                 CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+                CalendarContract.Calendars.OWNER_ACCOUNT,
             )
             context.contentResolver.query(uri, proj, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -663,10 +694,11 @@ class LocalCalendarRepository(private val context: Context) {
                     color = cursor.getInt(1)
                     val access = cursor.getInt(2)
                     canModify = access >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR
+                    owner = cursor.getString(3)?.takeIf { it.isNotBlank() }
                 }
             }
         } catch (_: Exception) {}
-        return Triple(name, color, canModify)
+        return CalendarInfo(name, color, canModify, owner)
     }
 
     private fun queryAttendees(eventId: Long): List<Attendee> {
@@ -888,7 +920,7 @@ class LocalCalendarRepository(private val context: Context) {
     ): Long = withContext(Dispatchers.IO) {
         if (!hasPermissions()) return@withContext 0L
         val targetCalId = if (form.calendarId > 0) form.calendarId else getOrCreateDefaultCalendarId()
-        val zone = ZoneId.systemDefault()
+        val zone = if (form.isAllDay) ZoneId.systemDefault() else runCatching { ZoneId.of(form.timezone) }.getOrDefault(ZoneId.systemDefault())
 
         val startMillis: Long
         val endMillis: Long
@@ -906,6 +938,37 @@ class LocalCalendarRepository(private val context: Context) {
             endMillis = if (endZoned.toInstant().toEpochMilli() > startMillis) endZoned.toInstant().toEpochMilli() else startMillis + 3600000L
             timezone = zone.id
         }
+
+        val availabilityValue = when (form.availability) {
+            Availability.Busy -> CalendarContract.Events.AVAILABILITY_BUSY
+            Availability.Free -> CalendarContract.Events.AVAILABILITY_FREE
+            Availability.Tentative -> CalendarContract.Events.AVAILABILITY_TENTATIVE
+        }
+        val accessValue = when (form.accessLevel) {
+            AccessLevel.Public -> CalendarContract.Events.ACCESS_PUBLIC
+            AccessLevel.Private -> CalendarContract.Events.ACCESS_PRIVATE
+            AccessLevel.Confidential -> CalendarContract.Events.ACCESS_CONFIDENTIAL
+            AccessLevel.Default -> CalendarContract.Events.ACCESS_DEFAULT
+        }
+        val statusValue = when (form.status) {
+            EventStatus.Confirmed -> CalendarContract.Events.STATUS_CONFIRMED
+            EventStatus.Tentative -> CalendarContract.Events.STATUS_TENTATIVE
+            EventStatus.Cancelled -> CalendarContract.Events.STATUS_CANCELED
+        }
+
+        // Combine plain minutes reminders with set-time rules (approximated as
+        // minutes-before so other calendar apps still show them).
+        val allReminderMinutes = buildList {
+            addAll(form.reminders)
+            if (form.setTimeReminders.isNotEmpty()) {
+                val startMinuteOfDay = runCatching {
+                    Instant.ofEpochMilli(startMillis).atZone(zone).toLocalTime().let { it.hour * 60 + it.minute }
+                }.getOrDefault(9 * 60)
+                form.setTimeReminders.forEach { rule ->
+                    add(rule.toApproximateMinutes(startMinuteOfDay))
+                }
+            }
+        }.filter { it >= 0 }.distinct()
 
         val durationString = if (form.isAllDay) {
             "P" + ((endMillis - startMillis) / (86400 * 1000L)).coerceAtLeast(1) + "D"
@@ -931,21 +994,29 @@ class LocalCalendarRepository(private val context: Context) {
                         put(CalendarContract.Events.RRULE, form.rrule)
                         put(CalendarContract.Events.DURATION, durationString)
                     }
+                    if (form.exDates.isNotEmpty()) {
+                        put(CalendarContract.Events.EXDATE, joinExDates(form.exDates, timezone))
+                    }
+                    if (form.rDates.isNotEmpty()) {
+                        put(CalendarContract.Events.RDATE, joinExDates(form.rDates.toSet(), timezone))
+                    }
                     put(CalendarContract.Events.EVENT_TIMEZONE, timezone)
-                    put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CONFIRMED)
-                    put(CalendarContract.Events.AVAILABILITY, CalendarContract.Events.AVAILABILITY_BUSY)
-                    put(CalendarContract.Events.HAS_ALARM, if (form.reminders.isNotEmpty()) 1 else 0)
+                    put(CalendarContract.Events.STATUS, statusValue)
+                    put(CalendarContract.Events.AVAILABILITY, availabilityValue)
+                    put(CalendarContract.Events.ACCESS_LEVEL, accessValue)
+                    put(CalendarContract.Events.HAS_ALARM, if (allReminderMinutes.isNotEmpty()) 1 else 0)
                     if (form.color != null && form.color != 0) {
                         put(CalendarContract.Events.EVENT_COLOR, form.color)
                     }
                 }
                 val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
                 eventId = uri?.lastPathSegment?.toLongOrNull() ?: 0L
+                if (eventId > 0) replaceAttendees(eventId, form.attendees)
+                if (eventId > 0 && !form.rrule.isNullOrBlank()) ensureLocalSyncId(eventId, null)
             }
 
             // Scoped Edit: Only this event (Single occurrence exception)
             scope == RecurringWriteScope.ThisEvent && occurrenceBeginMillis > 0L -> {
-                val exceptionUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_EXCEPTION_URI, form.eventId)
                 val values = ContentValues().apply {
                     put(CalendarContract.Events.ORIGINAL_INSTANCE_TIME, occurrenceBeginMillis)
                     put(CalendarContract.Events.TITLE, form.title.trim())
@@ -955,16 +1026,29 @@ class LocalCalendarRepository(private val context: Context) {
                     put(CalendarContract.Events.DTSTART, startMillis)
                     put(CalendarContract.Events.DURATION, durationString)
                     put(CalendarContract.Events.EVENT_TIMEZONE, timezone)
-                    put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CONFIRMED)
+                    put(CalendarContract.Events.STATUS, statusValue)
+                    put(CalendarContract.Events.AVAILABILITY, availabilityValue)
+                    put(CalendarContract.Events.ACCESS_LEVEL, accessValue)
+                    put(CalendarContract.Events.HAS_ALARM, if (allReminderMinutes.isNotEmpty()) 1 else 0)
+                    if (form.color != null && form.color != 0) {
+                        put(CalendarContract.Events.EVENT_COLOR, form.color)
+                    }
                 }
-                val uri = context.contentResolver.insert(exceptionUri, values)
-                eventId = uri?.lastPathSegment?.toLongOrNull() ?: form.eventId
+                val newExceptionId = insertExceptionEvent(form.eventId, values)
+                eventId = if (newExceptionId > 0) newExceptionId else form.eventId
+                if (eventId > 0 && eventId != form.eventId) {
+                    replaceAttendees(eventId, form.attendees)
+                }
             }
 
             // Scoped Edit: This and following occurrences
             scope == RecurringWriteScope.ThisAndFollowing && occurrenceBeginMillis > 0L -> {
                 // 1. Truncate existing series RRULE
                 val oldRRule = queryRrule(form.eventId)
+                val seriesStart = rawDtStart(form.eventId) ?: occurrenceBeginMillis
+                val remainingRule = form.rrule?.let {
+                    rruleFromOccurrenceOnward(it, Instant.ofEpochMilli(seriesStart).atZone(ZoneOffset.UTC).toLocalDate(), Instant.ofEpochMilli(occurrenceBeginMillis).atZone(ZoneOffset.UTC).toLocalDate())
+                }
                 if (!oldRRule.isNullOrBlank()) {
                     val truncated = rruleTruncatedAt(oldRRule, occurrenceBeginMillis - 1)
                     val updateValues = ContentValues().apply {
@@ -986,18 +1070,31 @@ class LocalCalendarRepository(private val context: Context) {
                     put(CalendarContract.Events.EVENT_LOCATION, form.location.trim())
                     put(CalendarContract.Events.ALL_DAY, if (form.isAllDay) 1 else 0)
                     put(CalendarContract.Events.DTSTART, startMillis)
-                    if (form.rrule.isNullOrBlank()) {
+                    if (remainingRule.isNullOrBlank()) {
                         put(CalendarContract.Events.DTEND, endMillis)
                     } else {
-                        put(CalendarContract.Events.RRULE, form.rrule)
+                        put(CalendarContract.Events.RRULE, remainingRule)
                         put(CalendarContract.Events.DURATION, durationString)
                     }
+                    // Exclusions on or after the split stay with the new tail.
+                    val tailExDates = form.exDates.filter { it >= occurrenceBeginMillis }
+                    if (tailExDates.isNotEmpty()) {
+                        put(CalendarContract.Events.EXDATE, joinExDates(tailExDates.toSet(), timezone))
+                    }
                     put(CalendarContract.Events.EVENT_TIMEZONE, timezone)
-                    put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CONFIRMED)
-                    put(CalendarContract.Events.HAS_ALARM, if (form.reminders.isNotEmpty()) 1 else 0)
+                    put(CalendarContract.Events.STATUS, statusValue)
+                    put(CalendarContract.Events.AVAILABILITY, availabilityValue)
+                    put(CalendarContract.Events.ACCESS_LEVEL, accessValue)
+                    put(CalendarContract.Events.HAS_ALARM, if (allReminderMinutes.isNotEmpty()) 1 else 0)
+                    if (form.color != null && form.color != 0) {
+                        put(CalendarContract.Events.EVENT_COLOR, form.color)
+                    }
                 }
                 val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, newValues)
                 eventId = uri?.lastPathSegment?.toLongOrNull() ?: form.eventId
+                if (eventId > 0 && eventId != form.eventId) {
+                    replaceAttendees(eventId, form.attendees)
+                }
             }
 
             // Scope: All events (Master update)
@@ -1019,11 +1116,26 @@ class LocalCalendarRepository(private val context: Context) {
                         put(CalendarContract.Events.RRULE, form.rrule)
                         put(CalendarContract.Events.DURATION, durationString)
                     }
+                    if (form.exDates.isNotEmpty()) {
+                        put(CalendarContract.Events.EXDATE, joinExDates(form.exDates, timezone))
+                    } else {
+                        putNull(CalendarContract.Events.EXDATE)
+                    }
+                    if (form.rDates.isNotEmpty()) {
+                        put(CalendarContract.Events.RDATE, joinExDates(form.rDates.toSet(), timezone))
+                    } else {
+                        putNull(CalendarContract.Events.RDATE)
+                    }
                     put(CalendarContract.Events.EVENT_TIMEZONE, timezone)
-                    put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CONFIRMED)
-                    put(CalendarContract.Events.HAS_ALARM, if (form.reminders.isNotEmpty()) 1 else 0)
+                    put(CalendarContract.Events.STATUS, statusValue)
+                    put(CalendarContract.Events.AVAILABILITY, availabilityValue)
+                    put(CalendarContract.Events.ACCESS_LEVEL, accessValue)
+                    put(CalendarContract.Events.HAS_ALARM, if (allReminderMinutes.isNotEmpty()) 1 else 0)
                     if (form.color != null && form.color != 0) {
                         put(CalendarContract.Events.EVENT_COLOR, form.color)
+                    } else {
+                        // "Calendar colour": drop any colour the event had before.
+                        putNull(CalendarContract.Events.EVENT_COLOR)
                     }
                 }
                 context.contentResolver.update(
@@ -1032,33 +1144,86 @@ class LocalCalendarRepository(private val context: Context) {
                     null,
                     null,
                 )
-
-                // Replace reminders
-                context.contentResolver.delete(
-                    CalendarContract.Reminders.CONTENT_URI,
-                    "${CalendarContract.Reminders.EVENT_ID} = ?",
-                    arrayOf(eventId.toString()),
-                )
+                replaceAttendees(eventId, form.attendees)
+                if (!form.rrule.isNullOrBlank()) ensureLocalSyncId(eventId, null)
             }
         }
 
-        // Insert new reminders
-        if (eventId > 0 && form.reminders.isNotEmpty()) {
-            for (min in form.reminders.distinct()) {
-                val rVal = ContentValues().apply {
-                    put(CalendarContract.Reminders.EVENT_ID, eventId)
-                    put(CalendarContract.Reminders.MINUTES, min)
-                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
-                }
-                context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, rVal)
-            }
+        replaceReminderRows(eventId, allReminderMinutes)
+
+        // Remember the exact set-time rules for re-editing (the provider only
+        // stores the approximated minutes).
+        val settings = AppSettings(context)
+        val current = settings.setTimeReminders.toMutableMap()
+        if (form.setTimeReminders.isEmpty()) {
+            current.remove(eventId)
+        } else {
+            current[eventId] = form.setTimeReminders
         }
+        settings.setTimeReminders = current
 
         // Arm next alarm and trigger sync
         ReminderAlarmScheduler.rescheduleUpcomingReminders(context)
         syncGoogleCalendar()
 
         eventId
+    }
+
+    /**
+     * Turns an all-day event (or one occurrence of an all-day series) into a
+     * timed event at [newBeginMillis]–[newEndMillis] in the device time zone.
+     */
+    suspend fun convertToTimed(
+        eventId: Long,
+        occurrenceBeginMillis: Long,
+        newBeginMillis: Long,
+        newEndMillis: Long,
+        scope: RecurringWriteScope,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!hasPermissions() || eventId <= 0) return@withContext false
+        val raw = queryRawEvent(eventId) ?: return@withContext false
+        val isRecurring = !raw.getAsString(CalendarContract.Events.RRULE).isNullOrBlank()
+        val values = ContentValues().apply {
+            put(CalendarContract.Events.ALL_DAY, 0)
+            put(CalendarContract.Events.DTSTART, newBeginMillis)
+            put(CalendarContract.Events.DTEND, newEndMillis)
+            putNull(CalendarContract.Events.DURATION)
+            put(CalendarContract.Events.EVENT_TIMEZONE, ZoneId.systemDefault().id)
+        }
+        val ok = try {
+            if (isRecurring && scope == RecurringWriteScope.ThisEvent) {
+                values.put(CalendarContract.Events.ORIGINAL_INSTANCE_TIME, occurrenceBeginMillis)
+                // The provider derives DTEND from the series' duration for exceptions.
+                values.remove(CalendarContract.Events.DTEND)
+                values.remove(CalendarContract.Events.DURATION)
+                insertExceptionEvent(eventId, values) > 0
+            } else {
+                context.contentResolver.update(
+                    ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                    values, null, null,
+                ) > 0
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (ok) {
+            ReminderAlarmScheduler.rescheduleUpcomingReminders(context)
+            syncGoogleCalendar()
+        }
+        ok
+    }
+
+    /** Restores a series' recurrence rule (undo of a ThisAndFollowing split). */
+    suspend fun restoreRrule(eventId: Long, rrule: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.update(
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                ContentValues().apply { put(CalendarContract.Events.RRULE, rrule) },
+                null, null,
+            ) > 0
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun queryRrule(eventId: Long): String? {
@@ -1071,6 +1236,106 @@ class LocalCalendarRepository(private val context: Context) {
             }
         } catch (_: Exception) {}
         return null
+    }
+
+    private fun rawDtStart(eventId: Long): Long? {
+        try {
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+            context.contentResolver.query(uri, arrayOf(CalendarContract.Events.DTSTART), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) return cursor.getLong(0)
+            }
+        } catch (_: Exception) {}
+        return null
+    }
+
+    /** Deletes and re-inserts the reminder rows of [eventId]. */
+    private fun replaceReminderRows(eventId: Long, minutesList: List<Int>) {
+        if (eventId <= 0) return
+        try {
+            context.contentResolver.delete(
+                CalendarContract.Reminders.CONTENT_URI,
+                "${CalendarContract.Reminders.EVENT_ID} = ?",
+                arrayOf(eventId.toString()),
+            )
+            minutesList.filter { it >= 0 }.distinct().forEach { min ->
+                val rVal = ContentValues().apply {
+                    put(CalendarContract.Reminders.EVENT_ID, eventId)
+                    put(CalendarContract.Reminders.MINUTES, min)
+                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+                }
+                context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, rVal)
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Writes one .ics file per enabled calendar into the user-chosen backup
+     * folder. Returns true when every file was written.
+     */
+    suspend fun runAutoBackupToChosenFolder(): Boolean = withContext(Dispatchers.IO) {
+        val dirUri = settings.autoBackupDirUri ?: return@withContext false
+        try {
+            val tree = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, Uri.parse(dirUri))
+                ?: return@withContext false
+            val calIds = getCalendars().filter { it.isEnabled }.map { it.id }.toSet()
+            if (calIds.isEmpty()) return@withContext false
+            val ics = exportCalendarIcs(calIds)
+            if (ics.isBlank()) return@withContext false
+            val name = "calendar_backup_${LocalDate.now()}.ics"
+            val doc = tree.findFile(name) ?: tree.createFile("text/calendar", name) ?: return@withContext false
+            context.contentResolver.openOutputStream(doc.uri)?.use { os ->
+                os.write(ics.toByteArray(Charsets.UTF_8))
+            } ?: return@withContext false
+            settings.lastAutoBackupMillis = System.currentTimeMillis()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Serialises EXDATE instants for the provider (comma-separated UTC basic values). */
+    private fun joinExDates(exDates: Set<Long>, zone: String): String =
+        exDates.joinToString(",") { millis ->
+            Instant.ofEpochMilli(millis).toUtcBasic()
+        }
+
+    /** Replaces the attendee rows of an event. Best-effort (synced calendars may refuse). */
+    private fun replaceAttendees(eventId: Long, attendees: List<Attendee>) {
+        if (attendees.isEmpty()) return
+        try {
+            context.contentResolver.delete(
+                CalendarContract.Attendees.CONTENT_URI,
+                "${CalendarContract.Attendees.EVENT_ID} = ?",
+                arrayOf(eventId.toString()),
+            )
+            attendees.forEach { attendee ->
+                val values = ContentValues().apply {
+                    put(CalendarContract.Attendees.EVENT_ID, eventId)
+                    put(CalendarContract.Attendees.ATTENDEE_NAME, attendee.name)
+                    put(CalendarContract.Attendees.ATTENDEE_EMAIL, attendee.email ?: attendee.name)
+                    put(CalendarContract.Attendees.ATTENDEE_RELATIONSHIP, when (attendee.relationship) {
+                        AttendeeRelationship.Organizer -> CalendarContract.Attendees.RELATIONSHIP_ORGANIZER
+                        AttendeeRelationship.Performer -> CalendarContract.Attendees.RELATIONSHIP_PERFORMER
+                        AttendeeRelationship.Speaker -> CalendarContract.Attendees.RELATIONSHIP_SPEAKER
+                        else -> CalendarContract.Attendees.RELATIONSHIP_ATTENDEE
+                    })
+                    put(CalendarContract.Attendees.ATTENDEE_TYPE, when (attendee.type) {
+                        AttendeeType.Optional -> CalendarContract.Attendees.TYPE_OPTIONAL
+                        AttendeeType.Resource -> CalendarContract.Attendees.TYPE_RESOURCE
+                        else -> CalendarContract.Attendees.TYPE_REQUIRED
+                    })
+                    put(CalendarContract.Attendees.ATTENDEE_STATUS, when (attendee.status) {
+                        AttendeeStatus.Accepted -> CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED
+                        AttendeeStatus.Declined -> CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED
+                        AttendeeStatus.Tentative -> CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE
+                        else -> CalendarContract.Attendees.ATTENDEE_STATUS_INVITED
+                    })
+                }
+                try {
+                    context.contentResolver.insert(CalendarContract.Attendees.CONTENT_URI, values)
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
     }
 
     suspend fun deleteEvent(eventId: Long): Boolean = withContext(Dispatchers.IO) {
@@ -1086,13 +1351,11 @@ class LocalCalendarRepository(private val context: Context) {
 
         val success: Boolean = when {
             scope == RecurringWriteScope.ThisEvent && occurrenceBeginMillis > 0L -> {
-                val exceptionUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_EXCEPTION_URI, eventId)
                 val values = ContentValues().apply {
                     put(CalendarContract.Events.ORIGINAL_INSTANCE_TIME, occurrenceBeginMillis)
                     put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CANCELED)
                 }
-                val inserted = context.contentResolver.insert(exceptionUri, values)
-                inserted != null
+                insertExceptionEvent(eventId, values) > 0
             }
             scope == RecurringWriteScope.ThisAndFollowing && occurrenceBeginMillis > 0L -> {
                 val oldRRule = queryRrule(eventId)
@@ -1132,9 +1395,63 @@ class LocalCalendarRepository(private val context: Context) {
         if (targetIds.isEmpty()) return@withContext ""
 
         val placeholders = targetIds.joinToString(",") { "?" }
-        val selection = "${CalendarContract.Events.CALENDAR_ID} IN ($placeholders)"
-        val selectionArgs = targetIds.map { it.toString() }.toTypedArray()
+        val rows = readExportRows(
+            "${CalendarContract.Events.CALENDAR_ID} IN ($placeholders)",
+            targetIds.map { it.toString() }.toTypedArray(),
+        )
+        IcsWriter().writeCalendar(toIcsEvents(rows))
+    }
 
+    /**
+     * One event as .ics, or null when it cannot be read. A recurring event
+     * comes with the exceptions of its series; a single changed or cancelled
+     * occurrence comes with the series it belongs to.
+     */
+    suspend fun exportEventIcs(eventId: Long): String? = withContext(Dispatchers.IO) {
+        if (!hasPermissions() || eventId <= 0) return@withContext null
+        val own = readExportRows("${CalendarContract.Events._ID} = ?", arrayOf(eventId.toString()))
+            .firstOrNull() ?: return@withContext null
+        if (own.uid?.startsWith("contact:") == true) return@withContext null
+        val seriesId = own.originalId ?: own.eventId
+        val series = readExportRows(
+            "${CalendarContract.Events._ID} = ? OR ${CalendarContract.Events.ORIGINAL_ID} = ?",
+            arrayOf(seriesId.toString(), seriesId.toString()),
+        )
+        // One changed or cancelled occurrence is shared together with its series.
+        val selected = if (own.originalInstanceTime != null) {
+            series.filter { it.eventId == seriesId || it.eventId == own.eventId }
+        } else {
+            series
+        }
+        IcsWriter().writeCalendar(toIcsEvents(selected))
+    }
+
+    /** One `Events` row on its way to a VEVENT. */
+    private class ExportRow(
+        val eventId: Long,
+        /** The series this row is an exception of; null for ordinary events and series. */
+        val originalId: Long?,
+        /** When the replaced occurrence originally started; null for ordinary events and series. */
+        val originalInstanceTime: Long?,
+        val originalAllDay: Boolean,
+        /** The iCalendar UID, stored by this app on import or by a sync adapter. */
+        val uid: String?,
+        val title: String,
+        val description: String?,
+        val location: String?,
+        val start: Long,
+        val end: Long,
+        val isAllDay: Boolean,
+        val rrule: String?,
+        val exDates: List<Long>,
+        val rDates: List<Long>,
+        val zoneId: String,
+        val status: EventStatus,
+        val availability: Availability,
+        val color: Int?,
+    )
+
+    private fun readExportRows(selection: String, args: Array<String>): List<ExportRow> {
         val proj = arrayOf(
             CalendarContract.Events._ID,
             CalendarContract.Events.TITLE,
@@ -1142,20 +1459,29 @@ class LocalCalendarRepository(private val context: Context) {
             CalendarContract.Events.EVENT_LOCATION,
             CalendarContract.Events.DTSTART,
             CalendarContract.Events.DTEND,
+            CalendarContract.Events.DURATION,
             CalendarContract.Events.ALL_DAY,
             CalendarContract.Events.RRULE,
+            CalendarContract.Events.RDATE,
+            CalendarContract.Events.EXDATE,
             CalendarContract.Events.EVENT_TIMEZONE,
             CalendarContract.Events.STATUS,
             CalendarContract.Events.AVAILABILITY,
+            CalendarContract.Events.EVENT_COLOR,
+            CalendarContract.Events.ORIGINAL_ID,
+            CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+            CalendarContract.Events.ORIGINAL_ALL_DAY,
+            CalendarContract.Events.UID_2445,
+            CalendarContract.Events._SYNC_ID,
         )
 
-        val icsEvents = mutableListOf<IcsEvent>()
+        val rows = mutableListOf<ExportRow>()
         try {
             context.contentResolver.query(
                 CalendarContract.Events.CONTENT_URI,
                 proj,
                 selection,
-                selectionArgs,
+                args,
                 "${CalendarContract.Events.DTSTART} ASC",
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(CalendarContract.Events._ID)
@@ -1164,73 +1490,268 @@ class LocalCalendarRepository(private val context: Context) {
                 val locCol = cursor.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
                 val startCol = cursor.getColumnIndexOrThrow(CalendarContract.Events.DTSTART)
                 val endCol = cursor.getColumnIndex(CalendarContract.Events.DTEND)
+                val durationCol = cursor.getColumnIndex(CalendarContract.Events.DURATION)
                 val allDayCol = cursor.getColumnIndexOrThrow(CalendarContract.Events.ALL_DAY)
                 val rruleCol = cursor.getColumnIndex(CalendarContract.Events.RRULE)
+                val rdateCol = cursor.getColumnIndex(CalendarContract.Events.RDATE)
+                val exdateCol = cursor.getColumnIndex(CalendarContract.Events.EXDATE)
                 val tzCol = cursor.getColumnIndex(CalendarContract.Events.EVENT_TIMEZONE)
                 val statusCol = cursor.getColumnIndex(CalendarContract.Events.STATUS)
                 val availCol = cursor.getColumnIndex(CalendarContract.Events.AVAILABILITY)
+                val colorCol = cursor.getColumnIndex(CalendarContract.Events.EVENT_COLOR)
+                val originalIdCol = cursor.getColumnIndex(CalendarContract.Events.ORIGINAL_ID)
+                val originalTimeCol = cursor.getColumnIndex(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
+                val originalAllDayCol = cursor.getColumnIndex(CalendarContract.Events.ORIGINAL_ALL_DAY)
+                val uidCol = cursor.getColumnIndex(CalendarContract.Events.UID_2445)
+                val syncCol = cursor.getColumnIndex(CalendarContract.Events._SYNC_ID)
+
+                fun text(col: Int): String? = if (col != -1 && !cursor.isNull(col)) cursor.getString(col) else null
+                fun number(col: Int): Long? = if (col != -1 && !cursor.isNull(col)) cursor.getLong(col) else null
 
                 while (cursor.moveToNext()) {
-                    val eventId = cursor.getLong(idCol)
-                    val title = cursor.getString(titleCol) ?: "Event"
-                    val desc = if (descCol != -1) cursor.getString(descCol) else null
-                    val loc = if (locCol != -1) cursor.getString(locCol) else null
                     val start = cursor.getLong(startCol)
-                    val end = if (endCol != -1 && !cursor.isNull(endCol)) cursor.getLong(endCol) else (start + 3600000L)
                     val isAllDay = cursor.getInt(allDayCol) == 1
-                    val rrule = if (rruleCol != -1) cursor.getString(rruleCol) else null
-                    val tz = if (tzCol != -1 && !cursor.isNull(tzCol)) cursor.getString(tzCol) else ZoneId.systemDefault().id
-                    val rawStatus = if (statusCol != -1) cursor.getInt(statusCol) else CalendarContract.Events.STATUS_CONFIRMED
-                    val rawAvail = if (availCol != -1) cursor.getInt(availCol) else CalendarContract.Events.AVAILABILITY_BUSY
-
-                    val status = when (rawStatus) {
+                    val duration = text(durationCol)?.let { icsDurationMillis(it.trim().uppercase()) }
+                    val end = number(endCol)?.takeIf { it > start }
+                        ?: duration?.takeIf { it > 0L }?.let { start + it }
+                        ?: (start + if (isAllDay) 86_400_000L else 3_600_000L)
+                    val zoneId = text(tzCol) ?: ZoneId.systemDefault().id
+                    val status = when (if (statusCol != -1) cursor.getInt(statusCol) else CalendarContract.Events.STATUS_CONFIRMED) {
                         CalendarContract.Events.STATUS_TENTATIVE -> EventStatus.Tentative
                         CalendarContract.Events.STATUS_CANCELED -> EventStatus.Cancelled
                         else -> EventStatus.Confirmed
                     }
-
-                    val avail = when (rawAvail) {
+                    val availability = when (if (availCol != -1) cursor.getInt(availCol) else CalendarContract.Events.AVAILABILITY_BUSY) {
                         CalendarContract.Events.AVAILABILITY_FREE -> Availability.Free
                         CalendarContract.Events.AVAILABILITY_TENTATIVE -> Availability.Tentative
                         else -> Availability.Busy
                     }
-
-                    val reminderMins = queryReminders(eventId).map { it.minutes }
-
-                    icsEvents.add(
-                        IcsEvent(
-                            uid = "${eventId}-${UUID.randomUUID()}@sumon.calendar",
-                            summary = title,
-                            startEpochMillis = start,
-                            endEpochMillis = end,
-                            isAllDay = isAllDay,
-                            zoneId = tz,
-                            recurrenceRule = rrule,
-                            location = loc,
-                            description = desc,
-                            reminderMinutes = reminderMins,
-                            status = status,
-                            availability = avail,
-                        )
+                    rows += ExportRow(
+                        eventId = cursor.getLong(idCol),
+                        originalId = number(originalIdCol),
+                        originalInstanceTime = number(originalTimeCol),
+                        originalAllDay = number(originalAllDayCol) == 1L,
+                        uid = text(uidCol) ?: text(syncCol),
+                        title = cursor.getString(titleCol) ?: "",
+                        description = text(descCol),
+                        location = text(locCol),
+                        start = start,
+                        end = end,
+                        isAllDay = isAllDay,
+                        rrule = text(rruleCol),
+                        exDates = parseProviderExDates(text(exdateCol), zoneId),
+                        rDates = parseProviderExDates(text(rdateCol), zoneId),
+                        zoneId = zoneId,
+                        status = status,
+                        availability = availability,
+                        color = if (colorCol != -1 && !cursor.isNull(colorCol)) cursor.getInt(colorCol) else null,
                     )
                 }
             }
         } catch (_: Exception) {}
-
-        val writer = IcsWriter()
-        writer.writeCalendar(icsEvents)
+        return rows
     }
 
-    suspend fun importIcs(icsContent: String, targetCalendarId: Long): Int = withContext(Dispatchers.IO) {
-        if (!hasPermissions() || icsContent.isBlank()) return@withContext 0
-        val parser = IcsParser()
-        val parsed = parser.parse(icsContent)
-        if (parsed.isEmpty()) return@withContext 0
+    /**
+     * Turns event rows into VEVENTs. An exception carries the UID of its
+     * series and a `RECURRENCE-ID`; a cancelled one becomes `STATUS:CANCELLED`.
+     * Contact birthdays are left out (they are regenerated from the contacts).
+     * An exception whose series is not part of the export is dropped when it
+     * only cancels an occurrence, and kept as a plain event otherwise.
+     */
+    private fun toIcsEvents(rows: List<ExportRow>): List<IcsEvent> {
+        val own = rows.filterNot { it.uid?.startsWith("contact:") == true }
+        val uids = own.associate {
+            it.eventId to (it.uid?.takeIf { id -> id.isNotBlank() } ?: "cal-event-${it.eventId}@calendar.local")
+        }
+        val seriesIds = own.filter { it.originalInstanceTime == null }.map { it.eventId }.toSet()
 
-        var count = 0
-        for (event in parsed) {
-            val startLocal = Instant.ofEpochMilli(event.startEpochMillis).atZone(ZoneId.systemDefault()).toLocalDateTime()
-            val endLocal = Instant.ofEpochMilli(event.endEpochMillis).atZone(ZoneId.systemDefault()).toLocalDateTime()
+        return own.mapNotNull { row ->
+            val isException = row.originalInstanceTime != null
+            val seriesId = row.originalId
+            val linked = isException && seriesId != null && seriesId in seriesIds
+            if (isException && !linked && row.status == EventStatus.Cancelled) return@mapNotNull null
+            IcsEvent(
+                uid = if (linked) uids.getValue(seriesId!!) else uids.getValue(row.eventId),
+                summary = row.title,
+                startEpochMillis = row.start,
+                endEpochMillis = row.end,
+                isAllDay = row.isAllDay,
+                zoneId = row.zoneId,
+                // A changed occurrence is a single event: the rule and the dates stay with the series.
+                recurrenceRule = if (isException) null else row.rrule,
+                exDates = if (isException) emptyList() else row.exDates,
+                rDates = if (isException) emptyList() else row.rDates,
+                recurrenceIdMillis = if (linked) row.originalInstanceTime else null,
+                recurrenceIdAllDay = row.originalAllDay,
+                attendees = queryAttendees(row.eventId),
+                location = row.location,
+                description = row.description,
+                reminderMinutes = queryReminders(row.eventId).map { it.minutes },
+                status = row.status,
+                availability = row.availability,
+                color = row.color,
+            )
+        }
+    }
+    /** Account name and type of the calendar [calendarId] belongs to. */
+    private fun accountOfCalendar(calendarId: Long): Pair<String, String>? {
+        return try {
+            context.contentResolver.query(
+                ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calendarId),
+                arrayOf(CalendarContract.Calendars.ACCOUNT_NAME, CalendarContract.Calendars.ACCOUNT_TYPE),
+                null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val name = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "Local"
+                    val type = cursor.getString(1)?.takeIf { it.isNotBlank() } ?: CalendarContract.ACCOUNT_TYPE_LOCAL
+                    name to type
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Gives a local series the sync id the provider needs to expand its
+     * exceptions: without one, inserting an exception makes the provider drop
+     * the series' other occurrences from its Instances table. Only the local
+     * account is touched (synced calendars already carry a server sync id);
+     * the id is written with sync-adapter parameters, the only way the
+     * provider accepts it. Returns the sync id in effect, or null.
+     */
+    private fun ensureLocalSyncId(eventId: Long, preferredUid: String?): String? {
+        var existingSyncId: String? = null
+        var existingUid: String? = null
+        var calendarId = 0L
+        try {
+            context.contentResolver.query(
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                arrayOf(
+                    CalendarContract.Events._SYNC_ID,
+                    CalendarContract.Events.UID_2445,
+                    CalendarContract.Events.CALENDAR_ID,
+                ),
+                null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    existingSyncId = cursor.getString(0)?.takeIf { it.isNotBlank() }
+                    existingUid = cursor.getString(1)?.takeIf { it.isNotBlank() }
+                    calendarId = cursor.getLong(2)
+                }
+            }
+        } catch (_: Exception) {}
+        if (existingSyncId != null) return existingSyncId
+        if (calendarId <= 0L) return null
+        val (accountName, accountType) = accountOfCalendar(calendarId) ?: return null
+        if (!accountType.equals(CalendarContract.ACCOUNT_TYPE_LOCAL, ignoreCase = true)) return null
+
+        val syncId = preferredUid?.takeIf { it.isNotBlank() } ?: existingUid ?: "local-$eventId@calendar.local"
+        val syncUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+            .buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, accountType)
+            .build()
+        val updated = try {
+            context.contentResolver.update(
+                syncUri,
+                ContentValues().apply { put(CalendarContract.Events._SYNC_ID, syncId) },
+                null, null,
+            ) > 0
+        } catch (_: Exception) {
+            false
+        }
+        if (!updated) return null
+        if (existingUid == null) {
+            try {
+                context.contentResolver.update(
+                    ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                    ContentValues().apply { put(CalendarContract.Events.UID_2445, syncId) },
+                    null, null,
+                )
+            } catch (_: Exception) {}
+        }
+        return syncId
+    }
+
+    /**
+     * Inserts one changed or cancelled occurrence of the series [masterId] and
+     * returns the new row id (0 on failure). The provider derives the
+     * exception's end from the series' duration and stamps the original
+     * fields itself, so callers must not supply them.
+     */
+    private fun insertExceptionEvent(masterId: Long, values: ContentValues): Long {
+        ensureLocalSyncId(masterId, values.getAsString(CalendarContract.Events.UID_2445))
+        values.remove(CalendarContract.Events.ORIGINAL_ALL_DAY)
+        return try {
+            context.contentResolver.insert(
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_EXCEPTION_URI, masterId),
+                values,
+            )?.lastPathSegment?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    /** Parses the provider's EXDATE column (comma-separated values) into UTC millis. */
+    private fun parseProviderExDates(raw: String?, zoneId: String): List<Long> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        return raw.split(',').mapNotNull { part ->
+            val clean = part.trim().uppercase()
+            if (clean.isBlank()) return@mapNotNull null
+            try {
+                if (clean.contains("T")) {
+                    Instant.from(
+                        java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
+                            .withZone(ZoneOffset.UTC).parse(clean),
+                    ).toEpochMilli()
+                } else {
+                    LocalDate.parse(clean, java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd", java.util.Locale.US))
+                        .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                }
+            } catch (_: Exception) {
+                try {
+                    java.time.LocalDateTime.parse(clean.removeSuffix("Z"), java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", java.util.Locale.US))
+                        .atZone(zone).toInstant().toEpochMilli()
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+    /**
+     * Imports parsed .ics events, skipping duplicates (same UID already stored
+     * in the target calendar, or same title + start time within 60 seconds).
+     * Keeps EXDATE, RDATE, colours, guests and the calendar choice. Changed or
+     * cancelled single occurrences (`RECURRENCE-ID`) become exceptions of the
+     * series with the same UID.
+     */
+    suspend fun importIcs(
+        icsContent: String,
+        targetCalendarId: Long,
+        skipDuplicates: Boolean = true,
+    ): Int = withContext(Dispatchers.IO) {
+        if (!hasPermissions() || icsContent.isBlank()) return@withContext 0
+        val parsed = IcsParser().parse(icsContent)
+        if (parsed.isEmpty()) return@withContext 0
+        val series = parsed.filter { it.recurrenceIdMillis == null }
+        val exceptions = parsed.filter { it.recurrenceIdMillis != null }
+
+        // Existing fingerprints for duplicate detection
+        val (existingUids, existingFingerprints) = existingKeys(targetCalendarId)
+        // Series by UID: the ones already in the calendar and the ones imported just now.
+        val seriesIds = querySeriesIds(targetCalendarId)
+        val knownExceptions = queryExceptionKeys(seriesIds)
+
+        suspend fun importSingle(event: ParsedIcsEvent): Long {
+            val zone = zoneFor(event)
+            val startLocal = Instant.ofEpochMilli(event.startEpochMillis).atZone(zone).toLocalDateTime()
+            val endLocal = Instant.ofEpochMilli(event.endEpochMillis).atZone(zone).toLocalDateTime()
 
             val form = EventForm(
                 calendarId = targetCalendarId,
@@ -1241,18 +1762,729 @@ class LocalCalendarRepository(private val context: Context) {
                 endDateTime = endLocal,
                 isAllDay = event.isAllDay,
                 rrule = event.recurrenceRule,
+                exDates = event.exDates.toSet(),
+                rDates = event.rDates,
                 reminders = event.reminderMinutes,
+                attendees = event.attendees,
                 status = event.status,
                 availability = event.availability,
+                color = event.color,
+                timezone = if (event.isAllDay) ZoneId.systemDefault().id else event.zoneId,
             )
             val id = saveEventAdvanced(form, RecurringWriteScope.AllEvents, 0L)
-            if (id > 0) count++
+            if (id > 0) {
+                existingFingerprints.add(fingerprintOf(event))
+                event.uid?.let { uid ->
+                    existingUids.add(uid)
+                    seriesIds[uid] = id
+                    // UID_2445 is writable by any app; _SYNC_ID is not (see ensureLocalSyncId).
+                    try {
+                        context.contentResolver.update(
+                            ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id),
+                            ContentValues().apply { put(CalendarContract.Events.UID_2445, uid) },
+                            null, null,
+                        )
+                    } catch (_: Exception) {}
+                    if (!event.recurrenceRule.isNullOrBlank()) ensureLocalSyncId(id, uid)
+                }
+            }
+            return id
+        }
+
+        var count = 0
+        for (event in series) {
+            if (skipDuplicates) {
+                val uidHit = event.uid != null && event.uid in existingUids
+                val fpHit = fingerprintOf(event) in existingFingerprints
+                if (uidHit || fpHit) continue
+            }
+            if (importSingle(event) > 0) count++
+        }
+
+        for (event in exceptions) {
+            val seriesId = event.uid?.let { seriesIds[it] }
+            if (seriesId != null) {
+                val key = exceptionKey(event)
+                if (skipDuplicates && key in knownExceptions) continue
+                val id = insertException(seriesId, event)
+                if (id > 0) {
+                    knownExceptions.add(key)
+                    count++
+                }
+            } else {
+                // No series to attach to: a bare cancellation has nothing left to cancel,
+                // a changed occurrence is still worth keeping as a single event.
+                if (event.status == EventStatus.Cancelled) continue
+                if (skipDuplicates) {
+                    val uidHit = event.uid != null && event.uid in existingUids
+                    val fpHit = fingerprintOf(event) in existingFingerprints
+                    if (uidHit || fpHit) continue
+                }
+                if (importSingle(event) > 0) count++
+            }
+        }
+
+        if (count > 0) {
+            ReminderAlarmScheduler.rescheduleUpcomingReminders(context)
+            syncGoogleCalendar()
         }
         count
     }
 
-    suspend fun getReminderMinutes(eventId: Long): Int? = withContext(Dispatchers.IO) {
+    /** Wall-clock fields are interpreted in the event's own zone when it is saved. */
+    private fun zoneFor(event: ParsedIcsEvent): ZoneId =
+        if (event.isAllDay) {
+            ZoneId.systemDefault()
+        } else {
+            runCatching { ZoneId.of(event.zoneId) }.getOrDefault(ZoneId.systemDefault())
+        }
+
+    private fun fingerprintOf(event: ParsedIcsEvent): String = "${event.summary}:${event.startEpochMillis / 60000L}"
+
+    private fun exceptionKey(event: ParsedIcsEvent): String = "${event.uid}@${event.recurrenceIdMillis}"
+
+    /** The recurring series of [targetCalendarId] by UID. */
+    private fun querySeriesIds(targetCalendarId: Long): MutableMap<String, Long> {
+        val result = mutableMapOf<String, Long>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Events._ID,
+                    CalendarContract.Events.UID_2445,
+                    CalendarContract.Events._SYNC_ID,
+                ),
+                "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.ORIGINAL_INSTANCE_TIME} IS NULL",
+                arrayOf(targetCalendarId.toString()),
+                null,
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(CalendarContract.Events._ID)
+                val uidCol = cursor.getColumnIndex(CalendarContract.Events.UID_2445)
+                val syncCol = cursor.getColumnIndex(CalendarContract.Events._SYNC_ID)
+                while (cursor.moveToNext()) {
+                    val uid = (if (uidCol != -1 && !cursor.isNull(uidCol)) cursor.getString(uidCol) else null)
+                        ?: (if (syncCol != -1 && !cursor.isNull(syncCol)) cursor.getString(syncCol) else null)
+                    if (!uid.isNullOrBlank()) result[uid] = cursor.getLong(idCol)
+                }
+            }
+        } catch (_: Exception) {}
+        return result
+    }
+
+    /** "seriesUid@originalStart" of the exceptions already stored for the known series. */
+    private fun queryExceptionKeys(seriesIds: Map<String, Long>): MutableSet<String> {
+        val keys = mutableSetOf<String>()
+        if (seriesIds.isEmpty()) return keys
+        val uidById = seriesIds.entries.associate { (uid, id) -> id to uid }
+        try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(CalendarContract.Events.ORIGINAL_ID, CalendarContract.Events.ORIGINAL_INSTANCE_TIME),
+                "${CalendarContract.Events.ORIGINAL_INSTANCE_TIME} IS NOT NULL",
+                null,
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.isNull(0) || cursor.isNull(1)) continue
+                    val uid = uidById[cursor.getLong(0)] ?: continue
+                    keys.add("$uid@${cursor.getLong(1)}")
+                }
+            }
+        } catch (_: Exception) {}
+        return keys
+    }
+
+    /** Stores one changed or cancelled occurrence as an exception of the series [seriesId]. */
+    private fun insertException(seriesId: Long, event: ParsedIcsEvent): Long {
+        val zone = zoneFor(event)
+        val start = event.startEpochMillis
+        val cancelled = event.status == EventStatus.Cancelled
+        val values = ContentValues().apply {
+            put(CalendarContract.Events.ORIGINAL_INSTANCE_TIME, event.recurrenceIdMillis)
+            put(CalendarContract.Events.TITLE, event.summary)
+            put(CalendarContract.Events.DESCRIPTION, event.description.orEmpty())
+            put(CalendarContract.Events.EVENT_LOCATION, event.location.orEmpty())
+            put(CalendarContract.Events.ALL_DAY, if (event.isAllDay) 1 else 0)
+            put(CalendarContract.Events.DTSTART, start)
+            put(CalendarContract.Events.DURATION, durationIso((event.endEpochMillis - start).coerceAtLeast(60_000L)))
+            put(CalendarContract.Events.EVENT_TIMEZONE, if (event.isAllDay) "UTC" else zone.id)
+            put(
+                CalendarContract.Events.STATUS,
+                when (event.status) {
+                    EventStatus.Tentative -> CalendarContract.Events.STATUS_TENTATIVE
+                    EventStatus.Cancelled -> CalendarContract.Events.STATUS_CANCELED
+                    EventStatus.Confirmed -> CalendarContract.Events.STATUS_CONFIRMED
+                },
+            )
+            put(
+                CalendarContract.Events.AVAILABILITY,
+                when (event.availability) {
+                    Availability.Busy -> CalendarContract.Events.AVAILABILITY_BUSY
+                    Availability.Free -> CalendarContract.Events.AVAILABILITY_FREE
+                    Availability.Tentative -> CalendarContract.Events.AVAILABILITY_TENTATIVE
+                },
+            )
+            put(CalendarContract.Events.HAS_ALARM, if (!cancelled && event.reminderMinutes.isNotEmpty()) 1 else 0)
+            if (event.color != null && event.color != 0) {
+                put(CalendarContract.Events.EVENT_COLOR, event.color)
+            }
+            event.uid?.let { put(CalendarContract.Events.UID_2445, it) }
+        }
+        val id = insertExceptionEvent(seriesId, values)
+        if (id > 0 && !cancelled) {
+            replaceAttendees(id, event.attendees)
+            replaceReminderRows(id, event.reminderMinutes)
+        }
+        return id
+    }
+    /** What importing [icsContent] into [targetCalendarId] would do, for the review screen. */
+    suspend fun previewIcsImport(icsContent: String, targetCalendarId: Long): ImportPreview = withContext(Dispatchers.IO) {
+        val parsed = IcsParser().parse(icsContent)
+        if (parsed.isEmpty()) return@withContext ImportPreview(0, 0, null, null)
+        val known = if (hasPermissions()) existingKeys(targetCalendarId) else (mutableSetOf<String>() to mutableSetOf())
+        val uids = known.first
+        val fingerprints = known.second
+        // Exceptions of series the calendar already has count as duplicates by series UID + original start.
+        val knownExceptions = queryExceptionKeys(if (hasPermissions()) querySeriesIds(targetCalendarId) else emptyMap())
+        // Events repeated inside the same file count as duplicates too.
+        val seenUids = mutableSetOf<String>()
+        val seenFingerprints = mutableSetOf<String>()
+        val seenExceptions = mutableSetOf<String>()
+        var duplicates = 0
+        parsed.forEach { event ->
+            val fingerprint = fingerprintOf(event)
+            val recurrenceId = event.recurrenceIdMillis
+            val isDuplicate = if (recurrenceId != null && event.uid != null) {
+                val key = exceptionKey(event)
+                key in knownExceptions || key in seenExceptions
+            } else {
+                (event.uid != null && (event.uid in uids || event.uid in seenUids)) ||
+                    fingerprint in fingerprints || fingerprint in seenFingerprints
+            }
+            if (isDuplicate) duplicates++
+            if (recurrenceId != null) seenExceptions.add(exceptionKey(event))
+            event.uid?.let { seenUids.add(it) }
+            seenFingerprints.add(fingerprint)
+        }
+        ImportPreview(
+            total = parsed.size,
+            duplicates = duplicates,
+            firstStartMillis = parsed.minOf { it.startEpochMillis },
+            lastEndMillis = parsed.maxOf { it.endEpochMillis },
+        )
+    }
+
+    /** UIDs and "title:start minute" fingerprints already stored in [targetCalendarId]. */
+    private fun existingKeys(targetCalendarId: Long): Pair<MutableSet<String>, MutableSet<String>> {
+        val uids = mutableSetOf<String>()
+        val fingerprints = mutableSetOf<String>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Events.UID_2445,
+                    CalendarContract.Events._SYNC_ID,
+                    CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART,
+                ),
+                "${CalendarContract.Events.CALENDAR_ID} = ?",
+                arrayOf(targetCalendarId.toString()),
+                null,
+            )?.use { cursor ->
+                val uidCol = cursor.getColumnIndex(CalendarContract.Events.UID_2445)
+                val syncCol = cursor.getColumnIndex(CalendarContract.Events._SYNC_ID)
+                val titleCol = cursor.getColumnIndex(CalendarContract.Events.TITLE)
+                val startCol = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+                while (cursor.moveToNext()) {
+                    // UID_2445 is what this app stores on import, _SYNC_ID what sync adapters store.
+                    if (uidCol != -1 && !cursor.isNull(uidCol)) uids.add(cursor.getString(uidCol))
+                    if (syncCol != -1 && !cursor.isNull(syncCol)) uids.add(cursor.getString(syncCol))
+                    if (titleCol != -1 && startCol != -1) {
+                        val start = cursor.getLong(startCol)
+                        val title = cursor.getString(titleCol) ?: ""
+                        // Bucket by minute to absorb small import shifts
+                        fingerprints.add("$title:${start / 60000L}")
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return uids to fingerprints
+    }
+
+    /**
+     * Raw event column read used for conflict detection and duplication.
+     * Returns null when the event no longer exists.
+     */
+    suspend fun queryRawEvent(eventId: Long): ContentValues? = withContext(Dispatchers.IO) {
         if (!hasPermissions() || eventId <= 0) return@withContext null
+        val projection = arrayOf(
+            CalendarContract.Events._ID,
+            CalendarContract.Events.CALENDAR_ID,
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.DESCRIPTION,
+            CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.RRULE,
+            CalendarContract.Events.EXDATE,
+            CalendarContract.Events.EVENT_TIMEZONE,
+            CalendarContract.Events.EVENT_COLOR,
+            CalendarContract.Events.STATUS,
+            CalendarContract.Events.AVAILABILITY,
+            CalendarContract.Events.ACCESS_LEVEL,
+        )
+        try {
+            context.contentResolver.query(
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                projection, null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    return@withContext ContentValues().apply {
+                        projection.forEach { col ->
+                            val idx = cursor.getColumnIndex(col)
+                            if (idx >= 0 && !cursor.isNull(idx)) {
+                                when (cursor.getType(idx)) {
+                                    android.database.Cursor.FIELD_TYPE_INTEGER -> put(col, cursor.getLong(idx))
+                                    android.database.Cursor.FIELD_TYPE_STRING -> put(col, cursor.getString(idx))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        null
+    }
+
+    /** DTSTART of an event — cheap change marker for edit-conflict prompts. */
+    suspend fun queryEventDtStart(eventId: Long): Long? =
+        queryRawEvent(eventId)?.get(CalendarContract.Events.DTSTART) as? Long
+
+    /**
+     * Moves an occurrence of an event in time (drag-to-reschedule).
+     * Returns the id of the event that now carries the moved occurrence — a
+     * new exception id for [RecurringWriteScope.ThisEvent] — or 0 on failure.
+     */
+    suspend fun rescheduleEvent(
+        eventId: Long,
+        newBeginMillis: Long,
+        newEndMillis: Long,
+        scope: RecurringWriteScope = RecurringWriteScope.AllEvents,
+        occurrenceBeginMillis: Long = 0L,
+    ): Long = withContext(Dispatchers.IO) {
+        val raw = queryRawEvent(eventId) ?: return@withContext 0L
+        val isRecurring = !raw.getAsString(CalendarContract.Events.RRULE).isNullOrBlank()
+        val isAllDay = raw.getAsInteger(CalendarContract.Events.ALL_DAY) == 1
+
+        val resultId: Long = when {
+            // Whole series: shift DTSTART; DURATION keeps the length only if unchanged.
+            scope == RecurringWriteScope.AllEvents -> {
+                val oldDurationMillis = (raw.get(CalendarContract.Events.DTEND) as? Long)?.let { end ->
+                    (end - (raw.get(CalendarContract.Events.DTSTART) as Long)).coerceAtLeast(60_000L)
+                } ?: (newEndMillis - newBeginMillis).coerceAtLeast(60_000L)
+                val values = ContentValues().apply {
+                    put(CalendarContract.Events.DTSTART, newBeginMillis)
+                    if (isRecurring) {
+                        put(CalendarContract.Events.DURATION, durationIso(oldDurationMillis))
+                    } else {
+                        put(CalendarContract.Events.DTEND, newEndMillis)
+                    }
+                }
+                try {
+                    if (context.contentResolver.update(
+                            ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                            values, null, null,
+                        ) > 0
+                    ) {
+                        eventId
+                    } else {
+                        0L
+                    }
+                } catch (_: Exception) {
+                    0L
+                }
+            }
+
+            // One occurrence becomes an exception at the new time.
+            scope == RecurringWriteScope.ThisEvent && occurrenceBeginMillis > 0L -> {
+                val values = ContentValues().apply {
+                    put(CalendarContract.Events.ORIGINAL_INSTANCE_TIME, occurrenceBeginMillis)
+                    put(CalendarContract.Events.DTSTART, newBeginMillis)
+                    put(CalendarContract.Events.DURATION, durationIso((newEndMillis - newBeginMillis).coerceAtLeast(if (isAllDay) 86_400_000L else 60_000L)))
+                }
+                try {
+                    insertExceptionEvent(eventId, values)
+                } catch (_: Exception) {
+                    0L
+                }
+            }
+
+            // Split the series and move the tail into a shifted copy.
+            scope == RecurringWriteScope.ThisAndFollowing && occurrenceBeginMillis > 0L -> {
+                val oldRule = raw.getAsString(CalendarContract.Events.RRULE)
+                val seriesStart = raw.get(CalendarContract.Events.DTSTART) as Long
+                val splitDate = Instant.ofEpochMilli(occurrenceBeginMillis).atZone(ZoneOffset.UTC).toLocalDate()
+                val startDate = Instant.ofEpochMilli(seriesStart).atZone(ZoneOffset.UTC).toLocalDate()
+                val tailRule = oldRule?.let { rruleFromOccurrenceOnward(it, startDate, splitDate) }
+
+                if (oldRule.isNullOrBlank()) {
+                    // Not a series: nothing "following" to split, move the event itself.
+                    0L
+                } else {
+                    try {
+                        context.contentResolver.update(
+                            ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                            ContentValues().apply { put(CalendarContract.Events.RRULE, rruleTruncatedAt(oldRule, occurrenceBeginMillis - 1)) },
+                            null, null,
+                        )
+                        val tail = ContentValues(raw).apply {
+                            remove(CalendarContract.Events._ID)
+                            remove(CalendarContract.Events.ORIGINAL_ID)
+                            remove(CalendarContract.Events.ORIGINAL_SYNC_ID)
+                            remove(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
+                            put(CalendarContract.Events.DTSTART, newBeginMillis)
+                            put(CalendarContract.Events.RRULE, tailRule)
+                            remove(CalendarContract.Events.DTEND)
+                        }
+                        context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, tail)
+                            ?.lastPathSegment?.toLongOrNull() ?: 0L
+                    } catch (_: Exception) {
+                        0L
+                    }
+                }
+            }
+
+            else -> 0L
+        }
+
+        if (resultId > 0) {
+            ReminderAlarmScheduler.rescheduleUpcomingReminders(context)
+            syncGoogleCalendar()
+        }
+        resultId
+    }
+
+    /** ISO-8601 duration for the provider: whole days for all-day events, else seconds. */
+    private fun durationIso(millis: Long): String =
+        if (millis % 86_400_000L == 0L) "P${millis / 86_400_000L}D" else "P${(millis / 1000L).coerceAtLeast(1)}S"
+
+    fun isSystem24HourFormat(): Boolean = android.text.format.DateFormat.is24HourFormat(context)
+
+    /** Maps an instance to the date/time [Event] shape used by the month grid. */
+    fun toEvent(inst: EventInstance): Event {
+        val zone = ZoneId.systemDefault()
+        return if (inst.isAllDay) {
+            val startDate = inst.startDate()
+            val endDate = inst.endDate()
+            Event(
+                id = inst.eventId,
+                calendarId = inst.calendarId,
+                title = inst.title,
+                location = inst.location,
+                startDate = startDate,
+                endDate = endDate,
+                startTime = null,
+                endTime = null,
+                isAllDay = true,
+                color = inst.color,
+            )
+        } else {
+            val start = inst.startInstant().atZone(zone)
+            val end = inst.endInstant().atZone(zone)
+            Event(
+                id = inst.eventId,
+                calendarId = inst.calendarId,
+                title = inst.title,
+                location = inst.location,
+                startDate = start.toLocalDate(),
+                endDate = end.toLocalDate(),
+                startTime = start.toLocalTime(),
+                endTime = end.toLocalTime(),
+                isAllDay = false,
+                color = inst.color,
+            )
+        }
+    }
+
+    /** Inserts a copy of [eventId] into [targetCalendarId]; returns the new id. */
+    suspend fun duplicateEvent(eventId: Long, targetCalendarId: Long? = null): Long =
+        withContext(Dispatchers.IO) {
+            val detail = queryEventDetail(eventId, 0L, 0L) ?: return@withContext 0L
+            val zone = ZoneId.systemDefault()
+            val form = EventForm(
+                calendarId = targetCalendarId ?: detail.instance.calendarId,
+                title = detail.instance.title,
+                description = detail.description.orEmpty(),
+                location = detail.instance.location.orEmpty(),
+                startDateTime = detail.instance.startInstant().atZone(zone).toLocalDateTime(),
+                endDateTime = detail.instance.endInstant().atZone(zone).toLocalDateTime(),
+                isAllDay = detail.instance.isAllDay,
+                rrule = detail.rrule,
+                reminders = detail.reminders.map { it.minutes },
+                attendees = detail.attendees,
+                availability = detail.availability,
+                accessLevel = detail.accessLevel,
+                status = detail.status,
+                color = detail.instance.color,
+                timezone = detail.eventTimezone ?: zone.id,
+            )
+            saveEventAdvanced(form, RecurringWriteScope.AllEvents, 0L)
+        }
+
+    suspend fun moveEventToCalendar(eventId: Long, targetCalendarId: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.CALENDAR_ID, targetCalendarId)
+            }
+            try {
+                context.contentResolver.update(
+                    ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                    values, null, null,
+                ) > 0
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+    suspend fun copyEventToCalendar(eventId: Long, targetCalendarId: Long): Long =
+        duplicateEvent(eventId, targetCalendarId)
+
+    /** Sets this device's own attendee status (invitation reply) on an event. */
+    suspend fun setSelfAttendeeStatus(eventId: Long, status: AttendeeStatus): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!hasPermissions() || eventId <= 0) return@withContext false
+            val attendeeStatus = when (status) {
+                AttendeeStatus.Accepted -> CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED
+                AttendeeStatus.Declined -> CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED
+                AttendeeStatus.Tentative -> CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE
+                else -> CalendarContract.Attendees.ATTENDEE_STATUS_INVITED
+            }
+            val accountEmail = selfAccountEmail(eventId)
+            var updated = false
+            try {
+                if (accountEmail != null) {
+                    updated = context.contentResolver.update(
+                        CalendarContract.Attendees.CONTENT_URI,
+                        ContentValues().apply {
+                            put(CalendarContract.Attendees.ATTENDEE_STATUS, attendeeStatus)
+                        },
+                        "${CalendarContract.Attendees.EVENT_ID} = ? AND ${CalendarContract.Attendees.ATTENDEE_EMAIL} = ?",
+                        arrayOf(eventId.toString(), accountEmail),
+                    ) > 0
+                }
+                if (!updated) {
+                    // No matching attendee row: write through SELF_ATTENDEE_STATUS.
+                    updated = context.contentResolver.update(
+                        ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                        ContentValues().apply {
+                            put(CalendarContract.Events.SELF_ATTENDEE_STATUS, attendeeStatus)
+                        },
+                        null, null,
+                    ) > 0
+                }
+            } catch (_: Exception) {}
+            if (updated) syncGoogleCalendar()
+            updated
+        }
+
+    /** The email this device uses for the event's calendar, if any. */
+    private suspend fun selfAccountEmail(eventId: Long): String? {
+        return try {
+            val calId = queryRawEvent(eventId)?.getAsLong(CalendarContract.Events.CALENDAR_ID) ?: return null
+            val uri = ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calId)
+            context.contentResolver.query(
+                uri,
+                arrayOf(CalendarContract.Calendars.OWNER_ACCOUNT, CalendarContract.Calendars.ACCOUNT_NAME),
+                null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() && it.contains("@") }
+                        ?: cursor.getString(1)?.takeIf { it.contains("@") }
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Creates a named local device calendar; returns its id (0 on failure). */
+    suspend fun createNamedLocalCalendar(name: String, color: Int): Long =
+        withContext(Dispatchers.IO) {
+            val accountName = "Local Calendar $name"
+            val syncUri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+                .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+                .build()
+            val values = ContentValues().apply {
+                put(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
+                put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+                put(CalendarContract.Calendars.NAME, name)
+                put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, name)
+                put(CalendarContract.Calendars.CALENDAR_COLOR, color)
+                put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+                put(CalendarContract.Calendars.OWNER_ACCOUNT, accountName)
+                put(CalendarContract.Calendars.VISIBLE, 1)
+                put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+            }
+            try {
+                context.contentResolver.insert(syncUri, values)
+                    ?.lastPathSegment?.toLongOrNull() ?: 0L
+            } catch (_: Exception) {
+                0L
+            }
+        }
+
+    /** Updates a calendar's colour. Returns true when written. */
+    suspend fun setCalendarColor(calendarId: Long, color: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                context.contentResolver.update(
+                    ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calendarId),
+                    ContentValues().apply { put(CalendarContract.Calendars.CALENDAR_COLOR, color) },
+                    null, null,
+                ) > 0
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+    /**
+     * Copies contact birthdays / anniversaries / custom dates of device
+     * contacts into a dedicated local calendar, keyed by SYNC_ID so repeat
+     * runs never duplicate. Returns the number of events (created or kept).
+     */
+    suspend fun syncContactEvents(): Int = withContext(Dispatchers.IO) {
+        if (!hasContactsPermission()) return@withContext 0
+        val settings = AppSettings(context)
+        val calendarId = settings.contactEventsCalendarId ?: 0L
+        if (calendarId <= 0) return@withContext 0
+
+        // Existing sync markers
+        val existing = mutableMapOf<String, Long>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(CalendarContract.Events._ID, CalendarContract.Events._SYNC_ID),
+                "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events._SYNC_ID} LIKE ?",
+                arrayOf(calendarId.toString(), "contact:%"),
+                null,
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(CalendarContract.Events._ID)
+                val syncCol = cursor.getColumnIndexOrThrow(CalendarContract.Events._SYNC_ID)
+                while (cursor.moveToNext()) {
+                    existing[cursor.getString(syncCol)] = cursor.getLong(idCol)
+                }
+            }
+        } catch (_: Exception) {}
+
+        val seen = mutableSetOf<String>()
+        var written = 0
+        try {
+            context.contentResolver.query(
+                android.provider.ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    android.provider.ContactsContract.Data.CONTACT_ID,
+                    android.provider.ContactsContract.Data.LOOKUP_KEY,
+                    android.provider.ContactsContract.CommonDataKinds.Event.START_DATE,
+                    android.provider.ContactsContract.CommonDataKinds.Event.TYPE,
+                    android.provider.ContactsContract.CommonDataKinds.Event.LABEL,
+                    android.provider.ContactsContract.Contacts.DISPLAY_NAME,
+                ),
+                "${android.provider.ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(android.provider.ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE),
+                null,
+            )?.use { cursor ->
+                val nameCol = cursor.getColumnIndex(android.provider.ContactsContract.Contacts.DISPLAY_NAME)
+                val lookupCol = cursor.getColumnIndex(android.provider.ContactsContract.Data.LOOKUP_KEY)
+                val dateCol = cursor.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Event.START_DATE)
+                val typeCol = cursor.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Event.TYPE)
+                val labelCol = cursor.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Event.LABEL)
+
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameCol) ?: continue
+                    val rawDate = cursor.getString(dateCol) ?: continue
+                    val lookup = cursor.getString(lookupCol) ?: continue
+                    val type = if (typeCol != -1) cursor.getInt(typeCol) else 0
+                    val label = if (labelCol != -1) cursor.getString(labelCol) else null
+                    val kindLabel = when (type) {
+                        android.provider.ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY -> "Birthday"
+                        android.provider.ContactsContract.CommonDataKinds.Event.TYPE_ANNIVERSARY -> "Anniversary"
+                        else -> label ?: "Other date"
+                    }
+                    val parsed = parseContactDate(rawDate) ?: continue
+                    val syncKey = "contact:$lookup:${parsed.monthValue}-${parsed.dayOfMonth}-$kindLabel"
+                    seen.add(syncKey)
+
+                    if (existing.containsKey(syncKey)) {
+                        written++
+                        continue
+                    }
+
+                    val values = ContentValues().apply {
+                        put(CalendarContract.Events.CALENDAR_ID, calendarId)
+                        put(CalendarContract.Events.TITLE, "$name · $kindLabel")
+                        put(CalendarContract.Events.DTSTART, parsed.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+                        put(CalendarContract.Events.DTEND, parsed.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+                        put(CalendarContract.Events.ALL_DAY, 1)
+                        put(CalendarContract.Events.RRULE, "FREQ=YEARLY")
+                        put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
+                        put(CalendarContract.Events._SYNC_ID, syncKey)
+                        put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CONFIRMED)
+                    }
+                    try {
+                        if (context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values) != null) written++
+                    } catch (_: Exception) {}
+                }
+            }
+
+            // Remove entries for contacts whose date disappeared
+            val stale = existing.keys - seen
+            stale.forEach { key ->
+                try {
+                    context.contentResolver.delete(
+                        ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, existing.getValue(key)),
+                        null, null,
+                    )
+                } catch (_: Exception) {}
+            }
+        } catch (_: SecurityException) {
+            return@withContext 0
+        } catch (_: Exception) {}
+        written
+    }
+
+    fun hasContactsPermission(): Boolean =
+        context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+    private fun parseContactDate(raw: String): LocalDate? {
+        val clean = raw.trim()
+        // Formats seen in ContactsContract: --MM-DD, MM/dd/yyyy, yyyy-MM-dd, MM/dd
+        return try {
+            if (clean.startsWith("--")) {
+                val parts = clean.removePrefix("--").split("-")
+                LocalDate.of(1900, parts[0].toInt(), parts[1].toInt())
+            } else if (clean.length == 10 && clean.contains("-")) {
+                LocalDate.parse(clean)
+            } else if (clean.length == 10 && clean.contains("/")) {
+                val (m, d, y) = clean.split("/").map { it.toInt() }
+                LocalDate.of(y, m, d)
+            } else if (clean.length == 5 && clean.contains("/")) {
+                val (m, d) = clean.split("/").map { it.toInt() }
+                LocalDate.of(1900, m, d)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** All reminder minutes of an event, ascending. */
+    suspend fun getReminderMinutesList(eventId: Long): List<Int> = withContext(Dispatchers.IO) {
+        if (!hasPermissions() || eventId <= 0) return@withContext emptyList()
+        val list = mutableListOf<Int>()
         try {
             context.contentResolver.query(
                 CalendarContract.Reminders.CONTENT_URI,
@@ -1261,9 +2493,58 @@ class LocalCalendarRepository(private val context: Context) {
                 arrayOf(eventId.toString()),
                 "${CalendarContract.Reminders.MINUTES} ASC",
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val col = cursor.getColumnIndexOrThrow(CalendarContract.Reminders.MINUTES)
-                    return@withContext cursor.getInt(col)
+                val col = cursor.getColumnIndexOrThrow(CalendarContract.Reminders.MINUTES)
+                while (cursor.moveToNext()) list.add(cursor.getInt(col))
+            }
+        } catch (_: Exception) {}
+        list
+    }
+
+    /** The first reminder of an event, for list rows. */
+    suspend fun getReminderMinutes(eventId: Long): Int? = getReminderMinutesList(eventId).firstOrNull()
+
+    /** Compact snapshot of one occurrence, used to validate armed reminders. */
+    data class InstanceInfo(
+        val eventId: Long,
+        val calendarId: Long,
+        val beginMillis: Long,
+        val endMillis: Long,
+        val allDay: Boolean,
+        val declined: Boolean,
+    )
+
+    /** Finds the occurrence of [eventId] that starts at (about) [beginMillis]. */
+    suspend fun findInstance(eventId: Long, beginMillis: Long): InstanceInfo? = withContext(Dispatchers.IO) {
+        if (!hasPermissions() || eventId <= 0) return@withContext null
+        val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(builder, beginMillis - 60_000L)
+        ContentUris.appendId(builder, beginMillis + 60_000L)
+        try {
+            context.contentResolver.query(
+                builder.build(),
+                arrayOf(
+                    CalendarContract.Instances.EVENT_ID,
+                    CalendarContract.Instances.BEGIN,
+                    CalendarContract.Instances.END,
+                    CalendarContract.Instances.ALL_DAY,
+                    CalendarContract.Instances.CALENDAR_ID,
+                    CalendarContract.Instances.SELF_ATTENDEE_STATUS,
+                ),
+                "${CalendarContract.Instances.EVENT_ID} = ?",
+                arrayOf(eventId.toString()),
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.getLong(1) == beginMillis) {
+                        return@withContext InstanceInfo(
+                            eventId = eventId,
+                            calendarId = cursor.getLong(4),
+                            beginMillis = beginMillis,
+                            endMillis = cursor.getLong(2),
+                            allDay = cursor.getInt(3) == 1,
+                            declined = cursor.getInt(5) == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED,
+                        )
+                    }
                 }
             }
         } catch (_: Exception) {}

@@ -1,11 +1,12 @@
 package com.sumon.calendar.ui.agenda
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,145 +16,237 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sumon.calendar.R
 import com.sumon.calendar.domain.EventInstance
-import java.time.Instant
+import com.sumon.calendar.ui.common.Formatters
+import com.sumon.calendar.ui.common.colorFor
+import com.sumon.calendar.ui.common.dayLabel
+import com.sumon.calendar.ui.common.rememberHaptics
+import com.sumon.calendar.ui.common.rememberTimeFormatter
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
+/** One entry of the agenda list. */
+private sealed interface AgendaItem {
+    data object LoadEarlier : AgendaItem
+    data class Header(val date: LocalDate) : AgendaItem
+    data class Event(val instance: EventInstance) : AgendaItem
+    data class EmptyDay(val date: LocalDate) : AgendaItem
+    data class Footer(val text: String) : AgendaItem
+}
+
+/** Days ahead of the anchor the agenda always covers. */
+private const val WINDOW_DAYS = 60L
+
+/**
+ * A continuous list of days and their events: every day that has events plus
+ * today. A button at the top loads earlier days and the list keeps its place
+ * while they are inserted above.
+ */
 @Composable
 fun AgendaScreen(
     instances: List<EventInstance>,
-    selectedDay: LocalDate,
+    windowStart: LocalDate,
+    today: LocalDate,
+    is24Hour: Boolean,
+    dimPast: Boolean,
     onEventClick: (EventInstance) -> Unit,
     onDayClick: (LocalDate) -> Unit,
+    onLoadEarlier: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val zone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now() }
+    val timeFormatter = rememberTimeFormatter(is24Hour)
+    val dateFormatter = remember { Formatters.date() }
 
-    // Group events by local date
-    val dayMap = remember(instances, selectedDay) {
-        val map = sortedMapOf<LocalDate, MutableList<EventInstance>>()
-        // Ensure at least 14 days from selectedDay exist in the agenda
-        val startAnchor = if (selectedDay.isBefore(today)) selectedDay else today
-        for (i in 0..30) {
-            val d = startAnchor.plusDays(i.toLong())
-            map[d] = mutableListOf()
-        }
-
-        instances.forEach { inst ->
-            val eventDate = if (inst.isAllDay) {
-                Instant.ofEpochMilli(inst.startEpochMillis).atZone(ZoneOffset.UTC).toLocalDate()
-            } else {
-                Instant.ofEpochMilli(inst.startEpochMillis).atZone(zone).toLocalDate()
-            }
-            if (map.containsKey(eventDate)) {
-                map[eventDate]?.add(inst)
-            } else if (!eventDate.isBefore(startAnchor) && !eventDate.isAfter(startAnchor.plusDays(60))) {
-                map.getOrPut(eventDate) { mutableListOf() }.add(inst)
-            }
-        }
-        map
+    // Events grouped by their start day, all-day first then by start time.
+    val byDay: Map<LocalDate, List<EventInstance>> = remember(instances) {
+        instances.groupBy { it.startDate() }
+            .mapValues { (_, list) -> list.sortedWith(compareBy({ !it.isAllDay }, { it.startEpochMillis })) }
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val isCompact = maxWidth < 360.dp
+    val items: List<AgendaItem> = remember(byDay, windowStart, today) {
+        buildList {
+            add(AgendaItem.LoadEarlier)
+            val first = minOf(windowStart, today)
+            val last = maxOf(windowStart.plusDays(WINDOW_DAYS), today.plusDays(WINDOW_DAYS))
+            var hasEvents = false
+            var day = first
+            while (!day.isAfter(last)) {
+                val events = byDay[day].orEmpty()
+                if (events.isNotEmpty()) {
+                    hasEvents = true
+                    add(AgendaItem.Header(day))
+                    events.forEach { add(AgendaItem.Event(it)) }
+                } else if (day == today) {
+                    add(AgendaItem.Header(day))
+                    add(AgendaItem.EmptyDay(day))
+                }
+                day = day.plusDays(1)
+            }
+            if (!hasEvents) add(AgendaItem.Footer("none"))
+        }
+    }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = if (isCompact) 8.dp else 16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            dayMap.forEach { (date, events) ->
-                item(key = "header-$date") {
-                    AgendaDayHeader(
-                        date = date,
-                        today = today,
-                        onClick = { onDayClick(date) },
-                    )
+    val listState = rememberLazyListState()
+
+    // Keep the reader's place when earlier days are inserted at the top.
+    var positionedStart by remember { mutableStateOf(windowStart) }
+    LaunchedEffect(windowStart) {
+        if (windowStart.isBefore(positionedStart)) {
+            val inserted = countItemsBetween(byDay, windowStart, positionedStart.minusDays(1), today)
+            if (inserted > 0 && listState.firstVisibleItemIndex > 0) {
+                listState.scrollToItem(
+                    listState.firstVisibleItemIndex + inserted,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+            positionedStart = windowStart
+        }
+    }
+
+    // Open on today's section once it is available.
+    val todayIndex = items.indexOfFirst { it is AgendaItem.Header && it.date == today }
+    var openedOnToday by remember { mutableStateOf(false) }
+    LaunchedEffect(todayIndex) {
+        if (!openedOnToday && todayIndex > 0) {
+            listState.scrollToItem(todayIndex)
+            openedOnToday = true
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items(
+            count = items.size,
+            key = { index -> agendaKey(items[index], index) },
+            contentType = { index -> items[index]::class },
+        ) { index ->
+            when (val item = items[index]) {
+                AgendaItem.LoadEarlier -> TextButton(
+                    onClick = onLoadEarlier,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(imageVector = Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.agenda_show_earlier))
                 }
 
-                if (events.isEmpty()) {
-                    item(key = "empty-$date") {
-                        AgendaEmptyDayRow(
-                            onClick = { onDayClick(date) },
-                        )
-                    }
-                } else {
-                    items(events, key = { "${it.eventId}-${it.startEpochMillis}" }) { event ->
-                        AgendaEventRow(
-                            event = event,
-                            isCompact = isCompact,
-                            onClick = { onEventClick(event) },
-                        )
-                    }
-                }
+                is AgendaItem.Header -> AgendaDayHeader(
+                    date = item.date,
+                    today = today,
+                    dateFormatter = dateFormatter,
+                    onClick = { onDayClick(item.date) },
+                )
 
-                item(key = "spacer-$date") {
-                    Spacer(Modifier.height(8.dp))
-                }
+                is AgendaItem.EmptyDay -> AgendaEmptyDayRow(onClick = { onDayClick(item.date) })
+
+                is AgendaItem.Event -> AgendaEventRow(
+                    event = item.instance,
+                    timeFormatter = timeFormatter,
+                    dimmed = dimPast && item.instance.endEpochMillis < System.currentTimeMillis(),
+                    onClick = { onEventClick(item.instance) },
+                )
+
+                is AgendaItem.Footer -> Text(
+                    text = stringResource(R.string.agenda_no_more_events, WINDOW_DAYS),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                )
             }
         }
     }
+}
+
+private fun agendaKey(item: AgendaItem, index: Int): String = when (item) {
+    AgendaItem.LoadEarlier -> "earlier"
+    is AgendaItem.Header -> "header-${item.date}"
+    is AgendaItem.EmptyDay -> "empty-${item.date}"
+    is AgendaItem.Event -> "event-${item.instance.eventId}-${item.instance.startEpochMillis}"
+    is AgendaItem.Footer -> "footer-$index"
+}
+
+/** Number of list items the days [from]..[to] occupy. */
+private fun countItemsBetween(
+    byDay: Map<LocalDate, List<EventInstance>>,
+    from: LocalDate,
+    to: LocalDate,
+    today: LocalDate,
+): Int {
+    var count = 0
+    var day = from
+    while (!day.isAfter(to)) {
+        val events = byDay[day].orEmpty()
+        if (events.isNotEmpty()) {
+            count += 1 + events.size
+        } else if (day == today) {
+            count += 2
+        }
+        day = day.plusDays(1)
+    }
+    return count
 }
 
 @Composable
 private fun AgendaDayHeader(
     date: LocalDate,
     today: LocalDate,
+    dateFormatter: DateTimeFormatter,
     onClick: () -> Unit,
 ) {
-    val relativeLabel = when (date) {
-        today -> "Today"
-        today.plusDays(1) -> "Tomorrow"
-        today.minusDays(1) -> "Yesterday"
-        else -> null
-    }
-
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault()) }
-    val formattedDate = dateFormatter.format(date)
-    val text = if (relativeLabel != null) "$relativeLabel · $formattedDate" else formattedDate
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = text,
+            text = dayLabel(date, today),
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = if (date == today) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            color = if (date == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = dateFormatter.format(date),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -161,7 +254,7 @@ private fun AgendaDayHeader(
 @Composable
 private fun AgendaEmptyDayRow(onClick: () -> Unit) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
         ),
@@ -181,9 +274,15 @@ private fun AgendaEmptyDayRow(onClick: () -> Unit) {
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = "No events · Tap to add",
+                text = stringResource(R.string.agenda_empty_day),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = stringResource(R.string.add_event),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
             )
         }
     }
@@ -192,47 +291,54 @@ private fun AgendaEmptyDayRow(onClick: () -> Unit) {
 @Composable
 private fun AgendaEventRow(
     event: EventInstance,
-    isCompact: Boolean = false,
+    timeFormatter: DateTimeFormatter,
+    dimmed: Boolean,
     onClick: () -> Unit,
 ) {
-    val zone = remember { ZoneId.systemDefault() }
-    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
-
+    val color = colorFor(event.color)
+    val outlined = event.isOutlined
     val timeText = if (event.isAllDay) {
-        "All day"
+        stringResource(R.string.all_day)
     } else {
-        val startLocal = Instant.ofEpochMilli(event.startEpochMillis).atZone(zone).toLocalTime()
-        val endLocal = Instant.ofEpochMilli(event.endEpochMillis).atZone(zone).toLocalTime()
-        "${timeFormatter.format(startLocal)} – ${timeFormatter.format(endLocal)}"
+        val zone = ZoneId.systemDefault()
+        val start = event.startInstant().atZone(zone).toLocalTime()
+        val end = event.endInstant().atZone(zone).toLocalTime()
+        "${timeFormatter.format(start)} – ${timeFormatter.format(end)}"
     }
 
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            containerColor = if (outlined) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            },
         ),
+        border = if (outlined) BorderStroke(1.dp, color) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (dimmed) 0.5f else 1f)
             .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(if (isCompact) 10.dp else 14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = 5.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(2.5.dp))
-                    .background(Color(event.color)),
+                    .width(4.dp)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(color),
             )
-
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = event.title.ifBlank { "(Untitled Event)" },
+                    text = event.title.ifBlank { stringResource(R.string.untitled_event) },
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textDecoration = if (event.isCrossedOut) TextDecoration.LineThrough else null,
                 )

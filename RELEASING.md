@@ -32,7 +32,7 @@ the local gitignored copy and the repo's encrypted GitHub secrets.
 # generate the key (once)
 keytool -genkeypair -v -keystore calc-release.jks -alias calc \
   -keyalg RSA -keysize 4096 -validity 10000 \
-  -dname "CN=com.sumon.calc, O=sumon317"
+  -dname "CN=calendar, O=calendar"
 
 # local side: gitignored, read by gradle
 printf 'storeFile=calc-release.jks\nstorePassword=%s\nkeyAlias=calc\nkeyPassword=%s\n' \

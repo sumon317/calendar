@@ -11,4 +11,8 @@ data class DeviceCalendar(
     val color: Int,
     val isPrimary: Boolean = false,
     val isEnabled: Boolean = true,
+    /** Whether the user may add events to it and edit the ones already there. */
+    val canModifyContents: Boolean = true,
+    /** Stored on the device only (no account, no sync). */
+    val isLocal: Boolean = false,
 )

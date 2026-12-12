@@ -16,7 +16,7 @@ Built with Kotlin and Jetpack Compose (Material 3). Connects directly to the And
 - **Customizable Themes & OLED Mode**: 7 designer color palettes (Material You, Nordic Frost, Catppuccin, Everforest, Tokyo Night, Rosé Pine, Warm Paper) and 4 modes (System, Light, Dark, OLED Pitch Black).
 - **Graceful Permissions**: Clear in-app permission banner and runtime permission handling for `READ_CALENDAR` and `WRITE_CALENDAR`.
 
-Status: v1.1.3-beta released — see the [releases page](https://github.com/sumon317/calendar/releases), [CHANGELOG.md](CHANGELOG.md) and the release runbook in [RELEASING.md](RELEASING.md).
+Status: version 1.1.5 in development, including the full Calendula feature set listed in [plan.md](plan.md) — see the Unreleased section of [CHANGELOG.md](CHANGELOG.md), the releases page and the release runbook in [RELEASING.md](RELEASING.md).
 
 ## Development
 
@@ -32,7 +32,7 @@ signs, and attaches the APK to a GitHub release.
 
 ## License
 
-Copyright (C) 2026 sumon317
+Copyright (C) 2026 calendar contributors
 
 calendar is free software licensed under the **GNU GPL v3** (or any later version
 of your choice) — see [LICENSE](LICENSE). You may redistribute and modify it
