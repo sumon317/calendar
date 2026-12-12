@@ -215,6 +215,7 @@
 
     <!-- Reminders & notifications settings -->
     <string name="reminders_settings">Reminders &amp; notifications</string>
+    <string name="reminders_settings_desc">Permissions, snooze, sounds and the daily summary</string>
     <string name="snooze_duration">Snooze duration</string>
     <string name="alert_style">Default alert style</string>
     <string name="alert_notification">Notification</string>
@@ -429,7 +430,7 @@
     <string name="summary_title">Today · %1$s</string>
     <string name="summary_no_events">No events today</string>
     <string name="daily_summary_at">Daily at %1$s</string>
-    <string name="battery_optimization_granted">Not optimised</string>
+    <string name="battery_optimization_granted">Ignored</string>
     <string name="setup_wizard">Setup wizard</string>
     <string name="settings_appearance">Appearance &amp; Themes</string>
     <string name="settings_appearance_desc">Personalize theme mode and vibrant color palettes.</string>

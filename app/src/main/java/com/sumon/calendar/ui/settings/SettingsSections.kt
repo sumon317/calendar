@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -208,7 +209,11 @@ fun ViewsSection(settings: AppSettings, state: CalendarUiState, viewSettings: co
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             CalendarViewMode.entries.forEach { mode ->
                 val enabled = settings.quickSwitchViews.isEmpty() || mode in settings.quickSwitchViews
                 FilterChip(
@@ -221,7 +226,7 @@ fun ViewsSection(settings: AppSettings, state: CalendarUiState, viewSettings: co
                             settings.quickSwitchViews = if (next.size == CalendarViewMode.entries.size) emptySet() else next
                         }
                     },
-                    label = { Text(viewLabel(mode, settings.multiDayCount)) },
+                    label = { Text(viewLabel(mode, settings.multiDayCount), maxLines = 1) },
                 )
             }
         }

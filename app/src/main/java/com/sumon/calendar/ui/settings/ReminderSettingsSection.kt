@@ -92,7 +92,7 @@ fun RemindersSection(settings: AppSettings) {
 
     SettingsCard(
         title = stringResource(R.string.reminders_settings),
-        description = stringResource(R.string.reminders_settings),
+        description = stringResource(R.string.reminders_settings_desc),
     ) {
         PermissionRow(
             title = stringResource(R.string.notification_permission_title),
