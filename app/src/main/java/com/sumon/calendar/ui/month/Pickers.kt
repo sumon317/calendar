@@ -1,11 +1,16 @@
 package com.sumon.calendar.ui.month
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,15 +19,24 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DatePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerState
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,6 +73,7 @@ fun MonthPickerDialog(
     val monthNames = remember {
         Month.entries.map { it.getDisplayName(TextStyle.FULL, Locale.getDefault()) }
     }
+    val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.45f).dp.coerceIn(160.dp, 320.dp)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.select_month)) },
@@ -65,7 +81,7 @@ fun MonthPickerDialog(
             val listState = rememberLazyListState(
                 initialFirstVisibleItemIndex = (selectedMonth - 1).coerceIn(0, 11),
             )
-            LazyColumn(state = listState, modifier = Modifier.height(320.dp)) {
+            LazyColumn(state = listState, modifier = Modifier.heightIn(max = maxListHeight)) {
                 itemsIndexed(monthNames) { index, name ->
                     SelectRow(
                         label = name,
@@ -96,6 +112,7 @@ fun YearPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val years = remember { (FIRST_YEAR..LAST_YEAR).toList() }
+    val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.45f).dp.coerceIn(160.dp, 320.dp)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.select_year)) },
@@ -104,7 +121,7 @@ fun YearPickerDialog(
                 initialFirstVisibleItemIndex =
                     (selectedYear - FIRST_YEAR).coerceIn(0, years.lastIndex),
             )
-            LazyColumn(state = listState, modifier = Modifier.height(320.dp)) {
+            LazyColumn(state = listState, modifier = Modifier.heightIn(max = maxListHeight)) {
                 items(years) { year ->
                     SelectRow(
                         label = year.toString(),
@@ -133,22 +150,118 @@ fun JumpToDateDialog(
         initialSelectedDateMillis = initial.toPickerMillis(),
         yearRange = FIRST_YEAR..LAST_YEAR,
     )
+    ResponsiveDatePickerDialog(
+        state = dateState,
+        onConfirm = {
+            val picked = dateState.selectedDateMillis?.let { pickerMillisToLocalDate(it) }
+            if (picked != null) onSelect(picked) else onDismiss()
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+/** DatePickerDialog wrapped in a scrollable container so it remains usable in landscape. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ResponsiveDatePickerDialog(
+    state: DatePickerState,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     DatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(
-                onClick = {
-                    val picked = dateState.selectedDateMillis?.let { pickerMillisToLocalDate(it) }
-                    if (picked != null) onSelect(picked) else onDismiss()
-                },
-            ) { Text(stringResource(R.string.ok)) }
+            TextButton(onClick = onConfirm) { Text(stringResource(R.string.ok)) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     ) {
-        DatePicker(state = dateState)
+        BoxWithConstraints {
+            if (maxWidth < 328.dp) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    Box(modifier = Modifier.width(328.dp)) {
+                        DatePicker(state = state)
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    DatePicker(state = state)
+                }
+            }
+        }
     }
+}
+
+/**
+ * Time picker dialog that automatically defaults to compact keyboard input on short/landscape
+ * screens and lets the user toggle between dial and keyboard input without clipping.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdaptiveTimePickerDialog(
+    state: TimePickerState,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    title: String? = null,
+    confirmLabel: String = stringResource(R.string.ok),
+    confirmEnabled: Boolean = true,
+    extraContent: (@Composable () -> Unit)? = null,
+) {
+    val isShortScreen = LocalConfiguration.current.screenHeightDp < 540
+    var useInput by rememberSaveable { mutableStateOf(isShortScreen) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title ?: stringResource(R.string.reminder_time_of_day),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { useInput = !useInput }) {
+                    Icon(
+                        imageVector = if (useInput) Icons.Default.AccessTime else Icons.Default.Keyboard,
+                        contentDescription = stringResource(
+                            if (useInput) R.string.switch_to_clock_input else R.string.switch_to_text_input,
+                        ),
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                extraContent?.invoke()
+                Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    if (useInput) {
+                        TimeInput(state = state)
+                    } else {
+                        TimePicker(state = state)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 @Composable
@@ -180,7 +293,8 @@ fun GroupEditorDialog(
     onDismiss: () -> Unit,
 ) {
     var name by rememberSaveable(group.id) { mutableStateOf(group.name) }
-    var members by remember(group.id) { mutableStateOf(group.calendarIds) }
+    var memberIds by rememberSaveable(group.id) { mutableStateOf(group.calendarIds.toLongArray()) }
+    val members = memberIds.toSet()
     val isNew = group.name.isBlank() && group.calendarIds.isEmpty()
 
     AlertDialog(
@@ -210,7 +324,7 @@ fun GroupEditorDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                members = if (calendar.id in members) members - calendar.id else members + calendar.id
+                                memberIds = (if (calendar.id in members) members - calendar.id else members + calendar.id).toLongArray()
                             }
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -218,7 +332,7 @@ fun GroupEditorDialog(
                         Checkbox(
                             checked = calendar.id in members,
                             onCheckedChange = { checked ->
-                                members = if (checked) members + calendar.id else members - calendar.id
+                                memberIds = (if (checked) members + calendar.id else members - calendar.id).toLongArray()
                             },
                         )
                         Spacer(Modifier.width(4.dp))

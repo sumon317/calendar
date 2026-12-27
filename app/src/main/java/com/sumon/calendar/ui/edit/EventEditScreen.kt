@@ -1,5 +1,6 @@
 package com.sumon.calendar.ui.edit
 
+import androidx.compose.foundation.layout.imePadding
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,7 +111,9 @@ import com.sumon.calendar.ui.common.pickerMillisToLocalDate
 import com.sumon.calendar.ui.common.rememberDateFormatter
 import com.sumon.calendar.ui.common.rememberTimeFormatter
 import com.sumon.calendar.ui.common.toPickerMillis
+import com.sumon.calendar.ui.month.AdaptiveTimePickerDialog
 import com.sumon.calendar.ui.month.FIRST_YEAR
+import com.sumon.calendar.ui.month.ResponsiveDatePickerDialog
 import com.sumon.calendar.ui.month.LAST_YEAR
 import com.sumon.calendar.ui.month.scopeLabel
 import java.time.DayOfWeek
@@ -158,25 +163,25 @@ fun EventEditScreen(
     val dirty = form != originalForm
     val defaultDuration = settings.defaultDurationMinutes
 
-    var showStartPicker by remember { mutableStateOf(false) }
-    var showEndPicker by remember { mutableStateOf(false) }
-    var showStartTimePicker by remember { mutableStateOf(false) }
-    var showEndTimePicker by remember { mutableStateOf(false) }
+    var showStartPicker by rememberSaveable { mutableStateOf(false) }
+    var showEndPicker by rememberSaveable { mutableStateOf(false) }
+    var showStartTimePicker by rememberSaveable { mutableStateOf(false) }
+    var showEndTimePicker by rememberSaveable { mutableStateOf(false) }
     var showCalendarMenu by remember { mutableStateOf(false) }
-    var showRecurrence by remember { mutableStateOf(false) }
+    var showRecurrence by rememberSaveable { mutableStateOf(false) }
     var showReminderMenu by remember { mutableStateOf(false) }
-    var showCustomReminder by remember { mutableStateOf(false) }
-    var showSetTimeReminder by remember { mutableStateOf(false) }
-    var showColorPicker by remember { mutableStateOf(false) }
-    var showTimeZonePicker by remember { mutableStateOf(false) }
-    var showAddGuest by remember { mutableStateOf(false) }
-    var showScopeDialog by remember { mutableStateOf(false) }
-    var showDiscardDialog by remember { mutableStateOf(false) }
+    var showCustomReminder by rememberSaveable { mutableStateOf(false) }
+    var showSetTimeReminder by rememberSaveable { mutableStateOf(false) }
+    var showColorPicker by rememberSaveable { mutableStateOf(false) }
+    var showTimeZonePicker by rememberSaveable { mutableStateOf(false) }
+    var showAddGuest by rememberSaveable { mutableStateOf(false) }
+    var showScopeDialog by rememberSaveable { mutableStateOf(false) }
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<Pair<EventForm, RecurringWriteScope>?>(null) }
-    var showConflict by remember { mutableStateOf(false) }
+    var showConflict by rememberSaveable { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var contactMessage by remember { mutableStateOf<String?>(null) }
-    var showMore by remember {
+    var showMore by rememberSaveable {
         mutableStateOf(
             originalForm.availability != Availability.Busy ||
                 originalForm.accessLevel != AccessLevel.Default ||
@@ -305,6 +310,7 @@ fun EventEditScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -407,19 +413,30 @@ fun EventEditScreen(
 
             // Start / end
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val compactButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = stringResource(R.string.starts),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(48.dp),
+                        maxLines = 1,
+                        modifier = Modifier.widthIn(min = 48.dp),
                     )
-                    OutlinedButton(onClick = { showStartPicker = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                    OutlinedButton(
+                        onClick = { showStartPicker = true },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = compactButtonPadding,
+                    ) {
                         Text(dateFormatter.format(startDate), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!form.isAllDay) {
-                        OutlinedButton(onClick = { showStartTimePicker = true }, shape = RoundedCornerShape(10.dp)) {
-                            Text(timeFormatter.format(startTime))
+                        OutlinedButton(
+                            onClick = { showStartTimePicker = true },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = compactButtonPadding,
+                        ) {
+                            Text(timeFormatter.format(startTime), maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -428,14 +445,24 @@ fun EventEditScreen(
                         text = stringResource(R.string.ends),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (endInvalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(48.dp),
+                        maxLines = 1,
+                        modifier = Modifier.widthIn(min = 48.dp),
                     )
-                    OutlinedButton(onClick = { showEndPicker = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                    OutlinedButton(
+                        onClick = { showEndPicker = true },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = compactButtonPadding,
+                    ) {
                         Text(dateFormatter.format(endDate), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!form.isAllDay) {
-                        OutlinedButton(onClick = { showEndTimePicker = true }, shape = RoundedCornerShape(10.dp)) {
-                            Text(timeFormatter.format(endTime))
+                        OutlinedButton(
+                            onClick = { showEndTimePicker = true },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = compactButtonPadding,
+                        ) {
+                            Text(timeFormatter.format(endTime), maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -930,7 +957,7 @@ fun <T> LabeledChoice(
     Column {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             options.forEach { option ->
                 FilterChipLike(text = optionLabel(option), selected = option == selected, onClick = { onSelect(option) })
             }
@@ -1022,17 +1049,13 @@ fun DatePickerSheet(initial: LocalDate, onPick: (LocalDate) -> Unit, onDismiss: 
         initialSelectedDateMillis = initial.toPickerMillis(),
         yearRange = FIRST_YEAR..LAST_YEAR,
     )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = {
-                dateState.selectedDateMillis?.let { onPick(pickerMillisToLocalDate(it)) } ?: onDismiss()
-            }) { Text(stringResource(R.string.ok)) }
+    ResponsiveDatePickerDialog(
+        state = dateState,
+        onConfirm = {
+            dateState.selectedDateMillis?.let { onPick(pickerMillisToLocalDate(it)) } ?: onDismiss()
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
-    ) {
-        DatePicker(state = dateState)
-    }
+        onDismiss = onDismiss,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1043,18 +1066,9 @@ fun TimePickerSheet(initial: LocalTime, is24Hour: Boolean, onPick: (LocalTime) -
         initialMinute = initial.minute,
         is24Hour = is24Hour,
     )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        text = {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.TimePicker(state = timeState)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onPick(LocalTime.of(timeState.hour, timeState.minute)) }) {
-                Text(stringResource(R.string.ok))
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    AdaptiveTimePickerDialog(
+        state = timeState,
+        onConfirm = { onPick(LocalTime.of(timeState.hour, timeState.minute)) },
+        onDismiss = onDismiss,
     )
 }

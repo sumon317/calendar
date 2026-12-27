@@ -4,6 +4,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import org.junit.Assert.assertEquals
+import androidx.compose.ui.unit.dp
 import org.junit.Test
 
 class MonthGridTest {
@@ -74,5 +75,13 @@ class MonthGridTest {
         // date2 has exactly 1 event with workColor
         assertEquals(1, map[date2]?.size)
         assertEquals(listOf(workColor), map[date2])
+    }
+
+    @Test
+    fun `week number column width scales with font scale and clamps bounds`() {
+        assertEquals(22.dp, weekNumberColumnWidth(0.85f))
+        assertEquals(22.dp, weekNumberColumnWidth(1.0f))
+        assertEquals(33.dp, weekNumberColumnWidth(1.5f))
+        assertEquals(39.6f.dp, weekNumberColumnWidth(2.0f))
     }
 }

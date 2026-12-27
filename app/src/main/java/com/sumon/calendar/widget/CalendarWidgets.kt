@@ -362,7 +362,7 @@ private fun MonthContent(
     val weeks = WidgetPresenter.monthGrid(data, month, firstDayOfWeek, today, selected)
     val narrow = size.width < 230.dp
     // Short widgets show dots; the grid needs about 36 dp per week to carry bars.
-    val gridHeight = if (showDayList) size.height * 0.5f else size.height - 22.dp
+    val gridHeight = if (showDayList) size.height * 0.5f else (size.height - 62.dp).coerceAtLeast(80.dp)
     val withBars = !narrow && gridHeight / weeks.size >= 34.dp
 
     Column(modifier = GlanceModifier.fillMaxSize()) {
@@ -400,7 +400,7 @@ private fun MonthContent(
         val gridModifier = if (showDayList) {
             GlanceModifier.fillMaxWidth().height(gridHeight)
         } else {
-            GlanceModifier.fillMaxWidth().fillMaxHeight()
+            GlanceModifier.fillMaxWidth().defaultWeight()
         }
         Column(modifier = gridModifier) {
             weeks.forEach { week ->
@@ -432,7 +432,7 @@ private fun MonthContent(
                 scale = scale,
                 onClick = actionStartActivity(WidgetIntents.openDate(context, selected)),
             )
-            val listHeight = size.height - 22.dp - gridHeight - 20.dp * scale
+            val listHeight = (size.height - 62.dp - gridHeight - 20.dp * scale).coerceAtLeast(0.dp)
             val rowHeight = ((if (config.style == WidgetStyle.Cards) 38 else 32) * scale).dp
             val fit = rowsThatFit(listHeight, rowHeight)
             val rows = dayEvents?.rows.orEmpty()
@@ -489,7 +489,7 @@ var modifier = GlanceModifier
                 textAlign = androidx.glance.text.TextAlign.Center,
             )
         }
-        val numberBox = (18 * scale).dp
+        val numberBox = (22 * scale).dp
         val numberModifier = GlanceModifier
             .size(numberBox)
             .cornerRadius(numberBox / 2)

@@ -630,4 +630,6 @@
         <item quantity="one">%1$d excluded date</item>
         <item quantity="other">%1$d excluded dates</item>
     </plurals>
+    <string name="switch_to_text_input">Switch to text input</string>
+    <string name="switch_to_clock_input">Switch to clock input</string>
 </resources>

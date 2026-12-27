@@ -8,6 +8,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -163,14 +164,16 @@ fun WidgetsScreen(onBack: () -> Unit) {
                         }
 
                         val previewHeight = (entry.rows * 52).dp.coerceAtMost(220.dp)
-                        WidgetPreview(
-                            kind = entry.kind,
-                            config = WidgetConfig(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(previewHeight),
-                            size = DpSize(320.dp, previewHeight),
-                        )
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            WidgetPreview(
+                                kind = entry.kind,
+                                config = WidgetConfig(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(previewHeight),
+                                size = DpSize(maxWidth, previewHeight),
+                            )
+                        }
 
                         if (canPin) {
                             Button(

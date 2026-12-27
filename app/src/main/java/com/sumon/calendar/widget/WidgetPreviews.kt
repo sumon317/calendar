@@ -50,6 +50,8 @@ import java.time.YearMonth
 import java.time.format.TextStyle as JavaTextStyle
 import java.util.Locale
 import kotlin.math.floor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * In-app rendering of a widget with real data. Used by the configuration
@@ -77,7 +79,7 @@ fun WidgetPreview(
         data = if (kind == WidgetKind.Date || kind == WidgetKind.QuickAdd) {
             WidgetData.EMPTY
         } else {
-            WidgetPresenter.load(context, config, from, days)
+            withContext(Dispatchers.IO) { WidgetPresenter.load(context, config, from, days) }
         }
     }
     val now = remember { LocalDateTime.now() }
@@ -263,7 +265,7 @@ private fun MonthPreview(
     val month = YearMonth.from(today).plusMonths(config.monthOffset.toLong())
     val selected = if (withList) today else null
     val weeks = WidgetPresenter.monthGrid(data, month, firstDayOfWeek, today, selected)
-    val gridHeight = if (withList) size.height * 0.56f else size.height - 22.dp
+    val gridHeight = if (withList) size.height * 0.56f else (size.height - 62.dp).coerceAtLeast(100.dp)
     val withBars = size.width >= 230.dp && gridHeight / weeks.size >= 30.dp
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -303,7 +305,7 @@ private fun MonthPreview(
                 )
             }
         }
-        Column(modifier = Modifier.fillMaxWidth().height(gridHeight)) {
+        Column(modifier = if (withList) Modifier.fillMaxWidth().height(gridHeight) else Modifier.fillMaxWidth().weight(1f)) {
             weeks.forEach { week ->
                 Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     week.forEach { slot ->
@@ -323,7 +325,7 @@ private fun MonthPreview(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size((18 * scale).dp)
+                                    .size((22 * scale).dp)
                                     .clip(CircleShape)
                                     .then(if (slot.isToday) Modifier.background(palette.accent) else Modifier),
                                 contentAlignment = Alignment.Center,

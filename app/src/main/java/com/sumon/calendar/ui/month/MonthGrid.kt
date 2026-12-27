@@ -6,17 +6,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,20 +34,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sumon.calendar.R
 import com.sumon.calendar.domain.EventInstance
 import com.sumon.calendar.ui.common.colorFor
 import com.sumon.calendar.ui.common.rememberHaptics
 import java.time.LocalDate
 
-private val WeekNumberColumnWidth = 22.dp
+internal fun weekNumberColumnWidth(fontScale: Float): Dp = (22f * fontScale.coerceIn(1f, 1.8f)).dp
 
 /**
  * The month grid: a today ring, per-day event dots (compact) or event bars
@@ -68,13 +68,15 @@ fun MonthGrid(
     onEventClick: (EventInstance) -> Unit,
     modifier: Modifier = Modifier,
     isFullPage: Boolean = false,
+    compactRowHeight: Dp = 46.dp,
 ) {
     val rows = remember(cells) { cells.chunked(7) }
     val haptics = rememberHaptics()
-    val density = androidx.compose.ui.platform.LocalDensity.current
+    val density = LocalDensity.current
     var gridSize by remember { mutableStateOf(Offset.Zero) }
     // The week-number column takes space from the left of the grid.
-    val weekColumnPx = if (weekNumbers.isNotEmpty()) with(density) { WeekNumberColumnWidth.toPx() } else 0f
+    val weekColumnWidth = weekNumberColumnWidth(density.fontScale)
+    val weekColumnPx = if (weekNumbers.isNotEmpty()) with(density) { weekColumnWidth.toPx() } else 0f
 
     // Day under the pointer while dragging out a run of days.
     var dragAnchor by remember { mutableStateOf<LocalDate?>(null) }
@@ -145,7 +147,7 @@ fun MonthGrid(
         if (weekNumbers.isNotEmpty()) {
             Column(
                 modifier = Modifier
-                    .width(WeekNumberColumnWidth)
+                    .width(weekColumnWidth)
                     .fillMaxHeight(),
             ) {
                 rows.forEachIndexed { index, row ->
@@ -165,6 +167,8 @@ fun MonthGrid(
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                 textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -181,7 +185,7 @@ fun MonthGrid(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (isFullPage) Modifier.weight(1f) else Modifier),
+                        .then(if (isFullPage) Modifier.weight(1f) else Modifier.height(compactRowHeight)),
                     horizontalArrangement = Arrangement.spacedBy(if (isFullPage) 2.dp else 0.dp),
                 ) {
                     week.forEach { cell ->
@@ -216,7 +220,9 @@ fun MonthGrid(
                                 inRange = inRange,
                                 eventColors = colors,
                                 onSelectDay = onSelectDay,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
                             )
                         }
                     }
@@ -249,39 +255,46 @@ private fun DayCell(
         else -> colorScheme.onSurface
     }
 
-    Box(
-        modifier = modifier
-            .aspectRatio(1f)
-            .clip(CircleShape)
-            // Today is marked with a primary ring so the current date is
-            // identifiable at a glance, even when another day is selected.
-            .then(
-                if (isToday && !isSelected) {
-                    Modifier.border(width = 2.dp, color = colorScheme.primary, shape = CircleShape)
-                } else {
-                    Modifier
-                },
-            )
-            .background(circleColor)
-            .clickable(enabled = date != null) { date?.let(onSelectDay) },
+    BoxWithConstraints(
+        modifier = modifier.clickable(enabled = date != null) { date?.let(onSelectDay) },
         contentAlignment = Alignment.Center,
     ) {
         if (date != null) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(2.dp),
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val circleSize = minOf(maxWidth, maxHeight).coerceAtLeast(28.dp)
+            val showDots = eventColors.isNotEmpty() && maxHeight >= (20f * fontScale).dp + 10.dp
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = circleSize, minHeight = circleSize)
+                    .clip(CircleShape)
+                    .then(
+                        if (isToday && !isSelected) {
+                            Modifier.border(width = 2.dp, color = colorScheme.primary, shape = CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .background(circleColor),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = date.dayOfMonth.toString(),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Normal,
-                    ),
-                    color = dayTextColor,
-                )
-                if (eventColors.isNotEmpty()) {
-                    Spacer(Modifier.height(2.dp))
-                    EventDots(colors = eventColors, isSelected = isSelected)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = date.dayOfMonth.toString(),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Normal,
+                        ),
+                        color = dayTextColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    if (showDots) {
+                        Spacer(Modifier.height(1.dp))
+                        EventDots(colors = eventColors, isSelected = isSelected)
+                    }
                 }
             }
         }
@@ -300,6 +313,7 @@ private fun FullPageDayCell(
     modifier: Modifier = Modifier,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val cellShape = RoundedCornerShape(8.dp)
     val cellBg = when {
         date == null -> Color.Transparent
@@ -314,7 +328,7 @@ private fun FullPageDayCell(
         else -> Modifier.border(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.35f), cellShape)
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .clip(cellShape)
             .then(borderMod)
@@ -324,6 +338,18 @@ private fun FullPageDayCell(
         contentAlignment = Alignment.TopCenter,
     ) {
         if (date != null) {
+            // Dynamically compute how many event chips fit inside this cell's height.
+            val headerHeight = (22f * fontScale).dp + 4.dp
+            val chipHeight = (15f * fontScale).dp
+            val overflowHeight = (12.5f * fontScale).dp
+            val availableForEvents = (maxHeight - headerHeight - 2.dp).coerceAtLeast(0.dp)
+            val totalSlots = (availableForEvents / chipHeight).toInt().coerceAtLeast(0)
+            val visibleCount = when {
+                dayEvents.size <= totalSlots -> dayEvents.size
+                totalSlots <= 1 -> if (availableForEvents >= chipHeight + overflowHeight) 1 else 0
+                else -> ((availableForEvents - overflowHeight) / chipHeight).toInt().coerceAtLeast(1)
+            }
+
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth(),
@@ -340,9 +366,10 @@ private fun FullPageDayCell(
                 }
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .sizeIn(minWidth = 20.dp, minHeight = 20.dp)
                         .clip(CircleShape)
-                        .background(badgeBg),
+                        .background(badgeBg)
+                        .padding(horizontal = 3.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -351,6 +378,8 @@ private fun FullPageDayCell(
                             fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
                         ),
                         color = dayTextColor,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 Spacer(Modifier.height(2.dp))
@@ -358,7 +387,7 @@ private fun FullPageDayCell(
                     verticalArrangement = Arrangement.spacedBy(1.5.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    val visible = dayEvents.take(3)
+                    val visible = dayEvents.take(visibleCount)
                     visible.forEach { event ->
                         val color = colorFor(event.color)
                         Text(
@@ -388,6 +417,7 @@ private fun FullPageDayCell(
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                             modifier = Modifier.padding(start = 3.dp),
                         )
                     }
@@ -409,30 +439,30 @@ private fun EventDots(colors: List<Color>, isSelected: Boolean) {
     } else {
         Modifier
     }
-
-    val visible = colors.take(10)
-    val (dotSize, gap, perRow) = when {
-        visible.size <= 4 -> Triple(4.dp, 2.dp, 4)
-        visible.size <= 8 -> Triple(3.5.dp, 1.5.dp, 4)
-        else -> Triple(3.dp, 1.dp, 5)
+    val dotSize = when {
+        colors.size <= 3 -> 5.dp
+        colors.size <= 6 -> 4.dp
+        else -> 3.dp
     }
+    val shown = colors.take(8)
+    val rows = if (shown.size <= 4) listOf(shown) else shown.chunked((shown.size + 1) / 2)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(gap),
+        verticalArrangement = Arrangement.spacedBy(1.5.dp),
     ) {
-        visible.chunked(perRow).forEach { rowColors ->
+        rows.forEach { row ->
             Row(
-                horizontalArrangement = Arrangement.spacedBy(gap),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                rowColors.forEach { color ->
+                row.forEach { color ->
                     Box(
                         modifier = Modifier
                             .size(dotSize)
                             .clip(CircleShape)
-                            .then(borderModifier)
-                            .background(color),
+                            .background(color)
+                            .then(borderModifier),
                     )
                 }
             }
@@ -452,4 +482,3 @@ fun weekNumbersForRows(
         com.sumon.calendar.domain.WeekNumbers.weekNumberForRow(week.map { it.date }, mode, locale, firstDayOfWeek)
     }
 }
-

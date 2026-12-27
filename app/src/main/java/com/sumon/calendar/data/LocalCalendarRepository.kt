@@ -484,6 +484,7 @@ class LocalCalendarRepository(private val context: Context) {
                 val statusCol = cursor.getColumnIndex(CalendarContract.Instances.STATUS)
                 val rruleCol = cursor.getColumnIndex(CalendarContract.Instances.RRULE)
 
+                val localColors = settings.localCalendarColors
                 while (cursor.moveToNext()) {
                     val instId = cursor.getLong(instIdCol)
                     val eventId = cursor.getLong(eventIdCol)
@@ -495,7 +496,12 @@ class LocalCalendarRepository(private val context: Context) {
                     val calId = cursor.getLong(calIdCol)
                     val eventColor = if (eventColorCol != -1) cursor.getInt(eventColorCol) else 0
                     val calColor = if (calColorCol != -1) cursor.getInt(calColorCol) else 0
-                    val effectiveColor = if (eventColor != 0) eventColor else if (calColor != 0) calColor else 0xFF4285F4.toInt()
+                    val effectiveColor = when {
+                        eventColor != 0 -> eventColor
+                        localColors[calId] != null -> localColors.getValue(calId)
+                        calColor != 0 -> calColor
+                        else -> 0xFF4285F4.toInt()
+                    }
 
                     val selfStatus = if (selfStatusCol != -1) cursor.getInt(selfStatusCol) else CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED
                     val response = when (selfStatus) {
@@ -816,22 +822,25 @@ class LocalCalendarRepository(private val context: Context) {
             CalendarContract.Events.DTEND,
             CalendarContract.Events.ALL_DAY,
             CalendarContract.Events.EVENT_COLOR,
+            CalendarContract.Events.CALENDAR_COLOR,
             CalendarContract.Events.RRULE,
             CalendarContract.Events.STATUS,
         )
 
-        val selection = "${CalendarContract.Events.TITLE} LIKE ? OR " +
+        val selection = "(${CalendarContract.Events.DELETED} != 1 OR ${CalendarContract.Events.DELETED} IS NULL) AND (" +
+            "${CalendarContract.Events.TITLE} LIKE ? OR " +
             "${CalendarContract.Events.DESCRIPTION} LIKE ? OR " +
-            "${CalendarContract.Events.EVENT_LOCATION} LIKE ?"
+            "${CalendarContract.Events.EVENT_LOCATION} LIKE ?)"
         val selectionArgs = arrayOf(trimmed, trimmed, trimmed)
 
         try {
+            val localColors = settings.localCalendarColors
             context.contentResolver.query(
                 CalendarContract.Events.CONTENT_URI,
                 projection,
                 selection,
                 selectionArgs,
-                "${CalendarContract.Events.DTSTART} DESC LIMIT 100",
+                "${CalendarContract.Events.DTSTART} DESC",
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(CalendarContract.Events._ID)
                 val calIdCol = cursor.getColumnIndexOrThrow(CalendarContract.Events.CALENDAR_ID)
@@ -841,22 +850,31 @@ class LocalCalendarRepository(private val context: Context) {
                 val endCol = cursor.getColumnIndex(CalendarContract.Events.DTEND)
                 val allDayCol = cursor.getColumnIndexOrThrow(CalendarContract.Events.ALL_DAY)
                 val colorCol = cursor.getColumnIndex(CalendarContract.Events.EVENT_COLOR)
+                val calColorCol = cursor.getColumnIndex(CalendarContract.Events.CALENDAR_COLOR)
                 val rruleCol = cursor.getColumnIndex(CalendarContract.Events.RRULE)
                 val statusCol = cursor.getColumnIndex(CalendarContract.Events.STATUS)
 
                 val disabledIds = getDisabledCalendarIds()
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && results.size < 100) {
                     val calId = cursor.getLong(calIdCol)
                     if (calId in disabledIds) continue
 
                     val eventId = cursor.getLong(idCol)
                     val title = cursor.getString(titleCol) ?: "(No title)"
+                    if (cursor.isNull(startCol)) continue
                     val loc = if (locCol != -1) cursor.getString(locCol) else null
                     val start = cursor.getLong(startCol)
                     val end = if (endCol != -1 && !cursor.isNull(endCol)) cursor.getLong(endCol) else (start + 3600000L)
                     val isAllDay = cursor.getInt(allDayCol) == 1
-                    val color = if (colorCol != -1 && !cursor.isNull(colorCol)) cursor.getInt(colorCol) else 0xFF4285F4.toInt()
+                    val eventColor = if (colorCol != -1 && !cursor.isNull(colorCol)) cursor.getInt(colorCol) else 0
+                    val calColor = if (calColorCol != -1 && !cursor.isNull(calColorCol)) cursor.getInt(calColorCol) else 0
+                    val color = when {
+                        eventColor != 0 -> eventColor
+                        localColors[calId] != null -> localColors.getValue(calId)
+                        calColor != 0 -> calColor
+                        else -> 0xFF4285F4.toInt()
+                    }
                     val rrule = if (rruleCol != -1) cursor.getString(rruleCol) else null
                     val rawStatus = if (statusCol != -1) cursor.getInt(statusCol) else CalendarContract.Events.STATUS_CONFIRMED
 

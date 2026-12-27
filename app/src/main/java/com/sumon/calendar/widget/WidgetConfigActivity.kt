@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,7 +74,9 @@ import com.sumon.calendar.ui.theme.CalendarTheme
 import java.time.LocalDate
 import java.time.LocalDateTime
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Settings of one widget: shown by the launcher when the widget is placed
@@ -253,7 +256,7 @@ fun WidgetConfigScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item(key = "preview") {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(24.dp))
@@ -266,7 +269,7 @@ fun WidgetConfigScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(previewHeight),
-                        size = DpSize(320.dp, previewHeight),
+                        size = DpSize(maxWidth, previewHeight),
                     )
                 }
             }
@@ -413,12 +416,14 @@ fun WidgetConfigScreen(
 /** "Next event", or one specific upcoming event, for the countdown widget. */
 @Composable
 private fun CountdownTargetPicker(selected: String, onSelect: (String) -> Unit) {
-    val context = LocalContext.current
+    val appContext = LocalContext.current.applicationContext
     val rows by produceState(initialValue = emptyList<com.sumon.calendar.widget.EventRow>(), key1 = Unit) {
-        val now = LocalDateTime.now()
-        val is24Hour = WidgetPresenter.is24Hour(context)
-        val data = WidgetPresenter.load(context, WidgetConfig(), LocalDate.now(), 90)
-        value = WidgetPresenter.upcoming(context, data, now, is24Hour, 20)
+        value = withContext(Dispatchers.IO) {
+            val now = LocalDateTime.now()
+            val is24Hour = WidgetPresenter.is24Hour(appContext)
+            val data = WidgetPresenter.load(appContext, WidgetConfig(), LocalDate.now(), 90)
+            WidgetPresenter.upcoming(appContext, data, now, is24Hour, 20)
+        }
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {

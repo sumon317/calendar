@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sumon.calendar.R
+import com.sumon.calendar.ui.month.AdaptiveTimePickerDialog
 import com.sumon.calendar.data.DeviceCalendar
 import com.sumon.calendar.data.settings.AppSettings
 import com.sumon.calendar.data.settings.CalendarDefaults
@@ -204,15 +205,19 @@ fun CalendarsSection(
         }
 
         SettingsDivider()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             TextButton(onClick = onEnableAll) { Text(stringResource(R.string.settings_enable_all)) }
             TextButton(onClick = onDisableAll) { Text(stringResource(R.string.settings_disable_all)) }
-            Spacer(Modifier.weight(1f))
             Text(
                 text = stringResource(R.string.calendars_enabled_count, calendars.count { it.isEnabled }, calendars.size),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.CenterVertically),
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
         Text(
@@ -554,20 +559,13 @@ private fun AllDayTimeDialog(
         initialMinute = (current ?: 9 * 60) % 60,
         is24Hour = is24Hour,
     )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.all_day_reminder_time)) },
-        text = {
-            Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                androidx.compose.material3.TimePicker(state = state)
-                TextButton(onClick = { onPick(null) }) { Text(stringResource(R.string.default_label)) }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onPick(state.hour * 60 + state.minute) }) { Text(stringResource(R.string.ok)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+    AdaptiveTimePickerDialog(
+        state = state,
+        title = stringResource(R.string.all_day_reminder_time),
+        onConfirm = { onPick(state.hour * 60 + state.minute) },
+        onDismiss = onDismiss,
+        extraContent = {
+            TextButton(onClick = { onPick(null) }) { Text(stringResource(R.string.default_label)) }
         },
     )
 }

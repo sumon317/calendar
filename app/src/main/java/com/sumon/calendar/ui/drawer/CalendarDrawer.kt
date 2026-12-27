@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -121,7 +123,8 @@ fun CalendarDrawer(
     var showHiddenAccounts by rememberSaveable { mutableStateOf(false) }
     val isGoogle = state.calendars.any { it.accountType == "com.google" }
 
-    ModalDrawerSheet {
+    val maxDrawerWidth = (LocalConfiguration.current.screenWidthDp * 0.85f).dp.coerceAtMost(320.dp)
+    ModalDrawerSheet(modifier = Modifier.widthIn(max = maxDrawerWidth)) {
         LazyColumn(
             modifier = Modifier.fillMaxHeight(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),

@@ -30,6 +30,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.sumon.calendar.R
+import com.sumon.calendar.data.settings.TimeFormatSetting
+import com.sumon.calendar.ui.month.AdaptiveTimePickerDialog
 import com.sumon.calendar.data.reminders.DailySummaryScheduler
 import com.sumon.calendar.data.reminders.ReminderAlarmScheduler
 import com.sumon.calendar.data.settings.AlertStyle
@@ -195,12 +197,17 @@ fun RemindersSection(settings: AppSettings) {
                 DailySummaryScheduler.reschedule(context)
             },
         )
+        val is24Hour = when (settings.timeFormat) {
+            TimeFormatSetting.Hours12 -> false
+            TimeFormatSetting.Hours24 -> true
+            TimeFormatSetting.System -> android.text.format.DateFormat.is24HourFormat(context)
+        }
         if (settings.dailySummaryEnabled) {
             ClickRow(
                 title = stringResource(R.string.daily_summary_time),
                 description = stringResource(
                     R.string.daily_summary_at,
-                    Formatters.minuteOfDayLabel(settings.dailySummaryTime.hour * 60 + settings.dailySummaryTime.minute, true),
+                    Formatters.minuteOfDayLabel(settings.dailySummaryTime.hour * 60 + settings.dailySummaryTime.minute, is24Hour),
                 ),
                 onClick = { showSummaryTime = true },
             )
@@ -208,25 +215,25 @@ fun RemindersSection(settings: AppSettings) {
     }
 
     if (showSummaryTime) {
+        val is24Hour = when (settings.timeFormat) {
+            TimeFormatSetting.Hours12 -> false
+            TimeFormatSetting.Hours24 -> true
+            TimeFormatSetting.System -> android.text.format.DateFormat.is24HourFormat(context)
+        }
         val timeState = rememberTimePickerState(
             initialHour = settings.dailySummaryTime.hour,
             initialMinute = settings.dailySummaryTime.minute,
-            is24Hour = android.text.format.DateFormat.is24HourFormat(context),
+            is24Hour = is24Hour,
         )
-        AlertDialog(
-            onDismissRequest = { showSummaryTime = false },
-            title = { Text(stringResource(R.string.daily_summary_time)) },
-            text = { TimePicker(state = timeState) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showSummaryTime = false
-                    settings.dailySummaryTime = java.time.LocalTime.of(timeState.hour, timeState.minute)
-                    DailySummaryScheduler.reschedule(context)
-                }) { Text(stringResource(R.string.ok)) }
+        AdaptiveTimePickerDialog(
+            state = timeState,
+            title = stringResource(R.string.daily_summary_time),
+            onConfirm = {
+                showSummaryTime = false
+                settings.dailySummaryTime = java.time.LocalTime.of(timeState.hour, timeState.minute)
+                DailySummaryScheduler.reschedule(context)
             },
-            dismissButton = {
-                TextButton(onClick = { showSummaryTime = false }) { Text(stringResource(R.string.cancel)) }
-            },
+            onDismiss = { showSummaryTime = false },
         )
     }
 }

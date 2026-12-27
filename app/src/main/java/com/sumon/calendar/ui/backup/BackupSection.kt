@@ -1,5 +1,6 @@
 package com.sumon.calendar.ui.backup
 
+import androidx.compose.runtime.saveable.Saver
 import android.content.Context
 import android.net.Uri
 
@@ -76,7 +77,34 @@ fun BackupSection(
     val settingsRestoredMessage = stringResource(R.string.settings_restored)
 
     // What an export should contain: null until the user picks.
-    var exportRequest by remember { mutableStateOf<ExportRequest?>(null) }
+    var exportRequest by rememberSaveable(
+        stateSaver = Saver<ExportRequest?, ArrayList<String>>(
+            save = { req ->
+                if (req == null) {
+                    arrayListOf()
+                } else {
+                    arrayListOf(
+                        req.fileName,
+                        req.calendarIds?.joinToString(",") ?: "*",
+                    )
+                }
+            },
+            restore = { list ->
+                if (list.size < 2) {
+                    null
+                } else {
+                    val ids = if (list[1] == "*") {
+                        null
+                    } else {
+                        list[1].split(",").mapNotNull { it.toLongOrNull() }.toSet()
+                    }
+                    ExportRequest(ids, list[0])
+                }
+            },
+        ),
+    ) { mutableStateOf(null) }
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingEnableBackup by rememberSaveable { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/calendar")) { uri ->
         val request = exportRequest
@@ -105,7 +133,10 @@ fun BackupSection(
     }
 
     val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null) {
+            pendingEnableBackup = false
+            return@rememberLauncherForActivityResult
+        }
         val persisted = runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri,
@@ -114,10 +145,16 @@ fun BackupSection(
         }.isSuccess
         if (persisted) {
             settings.autoBackupDirUri = uri.toString()
+            if (pendingEnableBackup) {
+                settings.autoBackupEnabled = true
+                pendingEnableBackup = false
+            }
             if (settings.autoBackupEnabled) {
                 AutoBackupScheduler.scheduleDaily(context)
                 scope.launch { viewModel.runAutoBackup() }
             }
+        } else {
+            pendingEnableBackup = false
         }
     }
 
@@ -150,7 +187,7 @@ fun BackupSection(
         )
         ClickRow(
             title = stringResource(R.string.export_selected),
-            onClick = { exportRequest = ExportRequest(emptySet(), "calendar-export.ics") },
+            onClick = { showExportDialog = true },
         )
         ClickRow(
             title = stringResource(R.string.import_ics),
@@ -166,8 +203,8 @@ fun BackupSection(
             checked = backupOn,
             onCheckedChange = { enabled ->
                 if (enabled && settings.autoBackupDirUri == null) {
-                    // A backup needs a destination: ask for the folder first.
-                    settings.autoBackupEnabled = true
+                    // A backup needs a destination: enable only after the user picks a folder.
+                    pendingEnableBackup = true
                     folderLauncher.launch(null)
                 } else {
                     settings.autoBackupEnabled = enabled
@@ -219,15 +256,15 @@ fun BackupSection(
     }
 
     // "Export calendars…": choose which ones.
-    val selection = exportRequest
-    if (selection != null && selection.calendarIds != null) {
+    if (showExportDialog) {
         ExportCalendarsDialog(
             calendars = state.calendars.filter { it.isEnabled },
             onExport = { ids ->
+                showExportDialog = false
                 exportRequest = ExportRequest(ids, "calendar-export.ics")
                 exportLauncher.launch("calendar-export.ics")
             },
-            onDismiss = { exportRequest = null },
+            onDismiss = { showExportDialog = false },
         )
     }
 }
@@ -241,7 +278,8 @@ private fun ExportCalendarsDialog(
     onExport: (Set<Long>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selected by remember { mutableStateOf(calendars.map { it.id }.toSet()) }
+    var selectedIds by rememberSaveable { mutableStateOf(calendars.map { it.id }.toLongArray()) }
+    val selected = selectedIds.toSet()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.export_selected)) },
@@ -252,7 +290,7 @@ private fun ExportCalendarsDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                selected = if (calendar.id in selected) selected - calendar.id else selected + calendar.id
+                                selectedIds = (if (calendar.id in selected) selected - calendar.id else selected + calendar.id).toLongArray()
                             }
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,

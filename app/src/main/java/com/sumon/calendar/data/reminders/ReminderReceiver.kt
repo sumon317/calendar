@@ -70,6 +70,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+            } catch (_: Exception) {
             } finally {
                 try {
                     ReminderAlarmScheduler.rescheduleUpcomingReminders(context)

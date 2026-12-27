@@ -11,11 +11,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -124,7 +128,7 @@ fun ImportReviewScreen(
         },
         bottomBar = {
             Surface(tonalElevation = 3.dp) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Column(modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
                     status?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
@@ -268,7 +272,7 @@ fun ImportReviewScreen(
             }
 
             if (parsed.size > 1) {
-                items(parsed.take(100), key = { "${it.uid}-${it.startEpochMillis}-${it.summary}" }) { event ->
+                itemsIndexed(parsed.take(100), key = { index, it -> "$index-${it.uid}-${it.startEpochMillis}-${it.summary}" }) { _, event ->
                     EventReviewRow(event, is24Hour)
                 }
                 if (parsed.size > 100) {
@@ -355,10 +359,11 @@ private fun SingleEventReview(event: ParsedIcsEvent, is24Hour: Boolean) {
 private fun EventReviewRow(event: ParsedIcsEvent, is24Hour: Boolean) {
     val timeFormatter = rememberTimeFormatter(is24Hour)
     val dateFormatter = remember { Formatters.date(java.time.format.FormatStyle.MEDIUM) }
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(width = 4.dp, height = 30.dp)
+                .width(4.dp)
+                .fillMaxHeight()
                 .clip(RoundedCornerShape(2.dp))
                 .background(colorFor(event.color)),
         )

@@ -121,7 +121,7 @@ fun dateRangeTitle(first: LocalDate, last: LocalDate): String {
     val full = Formatters.date(FormatStyle.MEDIUM)
     return when {
         first.month == last.month && first.year == last.year ->
-            "${first.format(monthDay)} – ${last.format(monthDay)}, ${last.year}"
+            "${first.format(monthDay)} – ${last.dayOfMonth}, ${last.year}"
         first.year == last.year ->
             "${first.format(monthDay)} – ${last.format(monthDay)}, ${last.year}"
         else -> "${first.format(full)} – ${last.format(full)}"

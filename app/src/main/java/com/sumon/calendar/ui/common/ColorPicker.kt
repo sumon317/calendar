@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,11 +23,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,10 +48,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,6 +71,7 @@ val PresetColors: List<Color> = listOf(
  * Colour chooser: presets, the user's recent colours, and a custom HSV panel.
  * [current] is an ARGB int; a non-null [noneLabel] adds a "no colour" option.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ColorPickerDialog(
     title: String,
@@ -77,6 +83,8 @@ fun ColorPickerDialog(
     onDismiss: () -> Unit,
 ) {
     var customMode by rememberSaveable { mutableStateOf(false) }
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    val gridHeight = (screenHeight * 0.28f).dp.coerceIn(130.dp, 210.dp)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -89,27 +97,29 @@ fun ColorPickerDialog(
                     onPick = onPick,
                 )
             } else {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    if (noneLabel != null) {
+                        FilterChip(
+                            selected = current == null,
+                            onClick = onPickNone,
+                            label = { Text(noneLabel) },
+                            leadingIcon = if (current == null) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(44.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.height(210.dp),
+                        modifier = Modifier.height(gridHeight),
                     ) {
-                        if (noneLabel != null) {
-                            item {
-                                Swatch(
-                                    color = null,
-                                    label = noneLabel,
-                                    selected = current == null,
-                                    onClick = onPickNone,
-                                )
-                            }
-                        }
                         items(PresetColors) { color ->
                             Swatch(
                                 color = color,
-                                label = null,
                                 selected = current == color.toArgb(),
                                 onClick = { onPick(color.toArgb()) },
                             )
@@ -124,14 +134,14 @@ fun ColorPickerDialog(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Row(
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(top = 6.dp),
                         ) {
                             recentColors.forEach { colorInt ->
                                 Swatch(
                                     color = Color(colorInt),
-                                    label = null,
                                     selected = current == colorInt,
                                     onClick = { onPick(colorInt) },
                                 )
@@ -155,12 +165,12 @@ fun ColorPickerDialog(
 }
 
 @Composable
-private fun Swatch(color: Color?, label: String?, selected: Boolean, onClick: () -> Unit) {
+private fun Swatch(color: Color, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .background(color ?: MaterialTheme.colorScheme.surfaceVariant)
+            .background(color)
             .border(
                 width = if (selected) 3.dp else 1.dp,
                 color = if (selected) {
@@ -173,14 +183,7 @@ private fun Swatch(color: Color?, label: String?, selected: Boolean, onClick: ()
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (label != null) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                modifier = Modifier.padding(2.dp),
-            )
-        } else if (selected) {
+        if (selected) {
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = null,
@@ -198,14 +201,17 @@ private fun CustomColorPicker(
     onPick: (Int) -> Unit,
 ) {
     val hsv = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(initial, it) } }
-    var hue by remember { mutableFloatStateOf(hsv[0]) }
-    var saturation by remember { mutableFloatStateOf(hsv[1]) }
-    var value by remember { mutableFloatStateOf(hsv[2]) }
+    var hue by rememberSaveable { mutableFloatStateOf(hsv[0]) }
+    var saturation by rememberSaveable { mutableFloatStateOf(hsv[1]) }
+    var value by rememberSaveable { mutableFloatStateOf(hsv[2]) }
 
     fun colorOf(h: Float, s: Float, v: Float): Color =
         Color(android.graphics.Color.HSVToColor(floatArrayOf(h, s, v)))
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
@@ -295,7 +301,7 @@ fun GradientSlider(
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-        val trackWidth = maxWidth - ThumbSize
+        val trackWidth = (maxWidth - ThumbSize).coerceAtLeast(1.dp)
         val span = range.endInclusive - range.start
         val fraction = if (span == 0f) 0f else ((value - range.start) / span).coerceIn(0f, 1f)
 
@@ -306,13 +312,15 @@ fun GradientSlider(
                 .clip(RoundedCornerShape(7.dp))
                 .pointerInput(range) {
                     detectTapGestures { offset ->
-                        onValueChange(valueAt(offset.x - ThumbSize.toPx() / 2f, size.width.toFloat(), range))
+                        val usable = (size.width - ThumbSize.toPx()).coerceAtLeast(1f)
+                        onValueChange(valueAt(offset.x - ThumbSize.toPx() / 2f, usable, range))
                     }
                 }
                 .pointerInput(range) {
                     detectDragGestures { change, _ ->
                         change.consume()
-                        onValueChange(valueAt(change.position.x - ThumbSize.toPx() / 2f, size.width.toFloat(), range))
+                        val usable = (size.width - ThumbSize.toPx()).coerceAtLeast(1f)
+                        onValueChange(valueAt(change.position.x - ThumbSize.toPx() / 2f, usable, range))
                     }
                 },
         ) {

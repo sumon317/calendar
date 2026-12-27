@@ -45,10 +45,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sumon.calendar.R
+import com.sumon.calendar.ui.month.AdaptiveTimePickerDialog
 import com.sumon.calendar.domain.SetTimeReminder
 import com.sumon.calendar.ui.common.Formatters
 import java.time.LocalDateTime
@@ -73,7 +75,7 @@ fun CustomReminderDialog(
     onDismiss: () -> Unit,
 ) {
     var amountText by rememberSaveable { mutableStateOf("45") }
-    var unit by remember { mutableIntStateOf(1) }
+    var unit by rememberSaveable { mutableIntStateOf(1) }
     val amount = amountText.toIntOrNull()?.coerceAtLeast(1)
     // Resolved here: the pill's label lambdas are not composable.
     val unitLabels = REMINDER_UNITS.associateWith { unitName(it) }
@@ -125,44 +127,27 @@ fun SetTimeReminderDialog(
     )
     val days = daysText.toIntOrNull()
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.reminder_set_time)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = daysText,
-                        onValueChange = { daysText = it.filter { c -> c.isDigit() }.take(2) },
-                        singleLine = true,
-                        isError = days == null,
-                        modifier = Modifier.width(90.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(stringResource(R.string.reminder_days_before))
-                }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = stringResource(R.string.reminder_time_of_day),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+    AdaptiveTimePickerDialog(
+        state = timeState,
+        title = stringResource(R.string.reminder_set_time),
+        confirmEnabled = days != null,
+        onConfirm = {
+            days?.let { onPick(SetTimeReminder(it, java.time.LocalTime.of(timeState.hour, timeState.minute))) }
+        },
+        onDismiss = onDismiss,
+        extraContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = daysText,
+                    onValueChange = { daysText = it.filter { c -> c.isDigit() }.take(2) },
+                    singleLine = true,
+                    isError = days == null,
+                    modifier = Modifier.width(90.dp),
                 )
-                Spacer(Modifier.height(4.dp))
-                TimePicker(state = timeState)
+                Spacer(Modifier.width(10.dp))
+                Text(stringResource(R.string.reminder_days_before))
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = days != null,
-                onClick = {
-                    days?.let { onPick(SetTimeReminder(it, java.time.LocalTime.of(timeState.hour, timeState.minute))) }
-                },
-            ) { Text(stringResource(R.string.ok)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -215,7 +200,7 @@ fun TimeZonePickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.45f).dp.coerceIn(160.dp, 420.dp))) {
                     items(filtered, key = { it.id }) { zone ->
                         val offset = zone.rules.getOffset(now)
                         val offsetText = runCatching {
@@ -263,7 +248,7 @@ fun AddGuestDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.add_guest)) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedButton(onClick = onPickContact, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Contacts, contentDescription = null)
                     Spacer(Modifier.width(8.dp))

@@ -2,14 +2,19 @@
 
 package com.sumon.calendar.ui.edit
 
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -49,6 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sumon.calendar.R
+import com.sumon.calendar.ui.month.ResponsiveDatePickerDialog
 import com.sumon.calendar.domain.RecurrenceEnd
 import com.sumon.calendar.domain.RecurrenceFreq
 import com.sumon.calendar.domain.SimpleRecurrence
@@ -97,16 +103,31 @@ fun RecurrencePickerDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var freq by remember { mutableStateOf(initial?.freq) }
+    var freq by rememberSaveable(
+        stateSaver = Saver<RecurrenceFreq?, String>(
+            save = { it?.name ?: "" },
+            restore = { it.ifEmpty { null }?.let(RecurrenceFreq::valueOf) },
+        ),
+    ) { mutableStateOf(initial?.freq) }
     // A custom rule stays until the user explicitly clears it.
-    var clearedCustom by remember { mutableStateOf(false) }
+    var clearedCustom by rememberSaveable { mutableStateOf(false) }
     val keepsCustom = custom && freq == null && !clearedCustom
     var intervalText by rememberSaveable { mutableStateOf((initial?.interval ?: 1).toString()) }
-    var byDays by remember { mutableStateOf(initial?.byDays?.takeIf { it.isNotEmpty() } ?: setOf(startDate.dayOfWeek)) }
-    var monthlyByWeekday by remember { mutableStateOf(initial?.freq == RecurrenceFreq.Monthly && initial.monthlyOrdinal != null) }
-    var ordinal by remember { mutableIntStateOf(initial?.monthlyOrdinal ?: nthWeekdayOfMonth(startDate)) }
-    var monthlyWeekday by remember { mutableStateOf(initial?.byDays?.firstOrNull() ?: startDate.dayOfWeek) }
-    var endMode by remember {
+    var byDays by rememberSaveable(
+        stateSaver = Saver<Set<DayOfWeek>, IntArray>(
+            save = { set -> set.map { it.value }.toIntArray() },
+            restore = { arr -> arr.map(DayOfWeek::of).toSet() },
+        ),
+    ) { mutableStateOf(initial?.byDays?.takeIf { it.isNotEmpty() } ?: setOf(startDate.dayOfWeek)) }
+    var monthlyByWeekday by rememberSaveable { mutableStateOf(initial?.freq == RecurrenceFreq.Monthly && initial.monthlyOrdinal != null) }
+    var ordinal by rememberSaveable { mutableIntStateOf(initial?.monthlyOrdinal ?: nthWeekdayOfMonth(startDate)) }
+    var monthlyWeekday by rememberSaveable(
+        stateSaver = Saver<DayOfWeek, Int>(
+            save = { it.value },
+            restore = { DayOfWeek.of(it) },
+        ),
+    ) { mutableStateOf(initial?.byDays?.firstOrNull() ?: startDate.dayOfWeek) }
+    var endMode by rememberSaveable {
         mutableIntStateOf(
             when (initial?.end) {
                 is RecurrenceEnd.Until -> END_UNTIL
@@ -115,9 +136,14 @@ fun RecurrencePickerDialog(
             },
         )
     }
-    var untilDate by remember { mutableStateOf((initial?.end as? RecurrenceEnd.Until)?.date ?: startDate.plusYears(1)) }
+    var untilDate by rememberSaveable(
+        stateSaver = Saver<LocalDate, Long>(
+            save = { it.toEpochDay() },
+            restore = { LocalDate.ofEpochDay(it) },
+        ),
+    ) { mutableStateOf((initial?.end as? RecurrenceEnd.Until)?.date ?: startDate.plusYears(1)) }
     var countText by rememberSaveable { mutableStateOf(((initial?.end as? RecurrenceEnd.Count)?.times ?: 10).toString()) }
-    var showUntilPicker by remember { mutableStateOf(false) }
+    var showUntilPicker by rememberSaveable { mutableStateOf(false) }
 
     val rule: SimpleRecurrence? = freq?.let { selected ->
         SimpleRecurrence(
@@ -228,21 +254,26 @@ fun RecurrencePickerDialog(
                                 selected = monthlyByWeekday,
                                 onSelect = { monthlyByWeekday = true },
                             ) {
-                                Text(stringResource(R.string.repeat_monthly_on_the))
-                                Spacer(Modifier.width(4.dp))
-                                DropdownPill(
-                                    text = ordinalText(context, ordinal),
-                                    options = listOf(1, 2, 3, 4, -1),
-                                    optionLabel = { ordinalText(context, it) },
-                                    onSelect = { ordinal = it },
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                DropdownPill(
-                                    text = Formatters.weekdayLong(monthlyWeekday),
-                                    options = (0..6).map { firstDayOfWeek.plus(it.toLong()) },
-                                    optionLabel = { Formatters.weekdayLong(it) },
-                                    onSelect = { monthlyWeekday = it },
-                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(stringResource(R.string.repeat_monthly_on_the))
+                                    DropdownPill(
+                                        text = ordinalText(context, ordinal),
+                                        options = listOf(1, 2, 3, 4, -1),
+                                        optionLabel = { ordinalText(context, it) },
+                                        onSelect = { ordinal = it },
+                                    )
+                                    DropdownPill(
+                                        text = Formatters.weekdayLong(monthlyWeekday),
+                                        options = (0..6).map { firstDayOfWeek.plus(it.toLong()) },
+                                        optionLabel = { Formatters.weekdayLong(it) },
+                                        onSelect = { monthlyWeekday = it },
+                                    )
+                                }
                             }
                         }
 
@@ -329,20 +360,14 @@ fun RecurrencePickerDialog(
 
     if (showUntilPicker) {
         val dateState = rememberDatePickerState(initialSelectedDateMillis = untilDate.toPickerMillis())
-        DatePickerDialog(
-            onDismissRequest = { showUntilPicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    dateState.selectedDateMillis?.let { untilDate = pickerMillisToLocalDate(it) }
-                    showUntilPicker = false
-                }) { Text(stringResource(R.string.ok)) }
+        ResponsiveDatePickerDialog(
+            state = dateState,
+            onConfirm = {
+                dateState.selectedDateMillis?.let { untilDate = pickerMillisToLocalDate(it) }
+                showUntilPicker = false
             },
-            dismissButton = {
-                TextButton(onClick = { showUntilPicker = false }) { Text(stringResource(R.string.cancel)) }
-            },
-        ) {
-            DatePicker(state = dateState)
-        }
+            onDismiss = { showUntilPicker = false },
+        )
     }
 }
 
@@ -371,7 +396,7 @@ fun WeekdayChips(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         (0..6).map { firstDayOfWeek.plus(it.toLong()) }.forEach { day ->
             val isSelected = day in selected
@@ -379,8 +404,9 @@ fun WeekdayChips(
                 shape = CircleShape,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier
-                    .height(38.dp)
-                    .width(38.dp)
+                    .weight(1f)
+                    .sizeIn(maxWidth = 38.dp, maxHeight = 38.dp)
+                    .aspectRatio(1f)
                     .clip(CircleShape)
                     .clickable { onToggle(day) },
             ) {

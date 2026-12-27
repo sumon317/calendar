@@ -7,13 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.EventNote
@@ -31,6 +29,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,12 +41,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,8 +67,9 @@ fun ViewSwitcher(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val showLabels = maxWidth / views.size.coerceAtLeast(1) >= 64.dp
+        val showLabels = maxWidth / views.size.coerceAtLeast(1) >= (64.dp * fontScale)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -82,13 +85,13 @@ fun ViewSwitcher(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
+                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
                         .clickable {
                             if (!selected) haptics.tick()
                             onSelect(mode)
                         }
                         .semantics { contentDescription = label }
-                        .padding(vertical = 6.dp),
+                        .padding(horizontal = 2.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
@@ -104,6 +107,7 @@ fun ViewSwitcher(
                             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -144,7 +148,9 @@ fun WeekdayLabelRow(labels: List<String>, leadingGap: Boolean, modifier: Modifie
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(22.dp),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.width(weekNumberColumnWidth(LocalDensity.current.fontScale)),
             )
         }
         Row(modifier = Modifier.weight(1f)) {
@@ -184,63 +190,72 @@ fun CalendarTopBar(
     var menuOpen by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = {
-            haptics.tick()
-            onMenu()
-        }) {
-            Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.open_navigation_drawer))
-        }
-        Box(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 2.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            title()
-        }
-        if (showTodayInToolbar && !onToday) {
-            TextButton(onClick = onTodayClick) {
-                Text(stringResource(R.string.today), fontWeight = FontWeight.Bold)
+            IconButton(onClick = {
+                haptics.tick()
+                onMenu()
+            }) {
+                Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.open_navigation_drawer))
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 2.dp),
+            ) {
+                title()
+            }
+            if (showTodayInToolbar && !onToday) {
+                TextButton(onClick = onTodayClick) {
+                    Text(stringResource(R.string.today), fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+            IconButton(onClick = onSearch) {
+                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search))
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu))
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.jump_to_date)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.EventNote, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onJumpToDate()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.refresh)) },
+                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        onClick = {
+                            menuOpen = false
+                            onRefresh()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.settings)) },
+                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenSettings()
+                        },
+                    )
+                }
             }
         }
-        IconButton(onClick = onSearch) {
-            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search))
-        }
-        Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu))
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.jump_to_date)) },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.EventNote, contentDescription = null) },
-                    onClick = {
-                        menuOpen = false
-                        onJumpToDate()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.refresh)) },
-                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    onClick = {
-                        menuOpen = false
-                        onRefresh()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.settings)) },
-                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    onClick = {
-                        menuOpen = false
-                        onOpenSettings()
-                    },
-                )
-            }
+        if (isSyncing) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+            )
         }
     }
 }

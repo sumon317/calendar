@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,7 +48,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -219,84 +222,86 @@ fun TimelineView(
     val startHour = visibleStartHour.coerceIn(0, 23)
     val endHour = visibleEndHour.coerceIn(startHour + 1, 24)
     val singleDay = days.size == 1
+    val fontScale = density.fontScale.coerceIn(1f, 2.0f)
     val rulerWidth = when {
-        singleDay -> 52.dp
-        days.size >= 5 -> if (is24Hour) 36.dp else 44.dp
-        else -> 44.dp
+        singleDay -> (52f * fontScale).dp
+        days.size >= 5 -> ((if (is24Hour) 36f else 46f) * fontScale).dp
+        else -> (46f * fontScale).dp
     }
 
     // Drag-to-draft selection on an empty slot
     var draft by remember { mutableStateOf<DraftSelection?>(null) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val viewportHeight = maxHeight
-        val hourHeight: Dp = if (fitWholeDay) {
-            (viewportHeight / (endHour - startHour)).coerceIn(24.dp, 160.dp)
-        } else {
-            (baseHourHeight * zoom).coerceIn(24.dp, 160.dp)
-        }
-        val hourPx = with(density) { hourHeight.toPx() }
-        val columnWidth: Dp = (maxWidth - rulerWidth) / days.size.coerceAtLeast(1)
-        val columnWidthPx = with(density) { columnWidth.toPx() }
+    val measuredHourPx = remember { floatArrayOf(with(density) { baseHourHeight.toPx() }) }
+    val perDay: Map<LocalDate, List<EventInstance>> = remember(days, instances, zone) {
+        days.associateWith { date -> instances.filter { overlapsDay(it, date, zone) } }
+    }
 
-        // Scroll so the relevant part of the day is in view when the page changes.
-        LaunchedEffect(days, fitWholeDay) {
-            val now = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone)
-            val targetHour = when {
-                fitWholeDay -> startHour
-                now.toLocalDate() in days -> (now.hour - 1).coerceAtLeast(startHour)
-                startHour > 0 -> startHour
-                else -> 8
+    Column(modifier = modifier.fillMaxSize()) {
+        DayHeaderRow(
+            days = days,
+            selectedDay = selectedDay,
+            today = today,
+            rulerWidth = rulerWidth,
+            onSelectDay = onSelectDay,
+        )
+
+        AllDayRow(
+            days = days,
+            allDayPerDay = perDay.mapValues { (_, list) -> list.filter { it.isAllDay } },
+            rulerWidth = rulerWidth,
+            dragEnabled = dragEnabled,
+            onEventClick = onEventClick,
+            onAllDayMoved = onAllDayMoved,
+            onAllDayToTimed = { event, day, minute -> onAllDayToTimed(event, day, minute) },
+            hourPxProvider = { measuredHourPx[0] },
+        )
+
+        // Events that fall outside the visible hours stay reachable here.
+        OutsideHoursStrip(
+            days = days,
+            perDay = perDay,
+            zone = zone,
+            startHour = startHour,
+            endHour = endHour,
+            rulerWidth = rulerWidth,
+            isBefore = true,
+            onEventClick = onEventClick,
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            val viewportHeight = maxHeight
+            val hourHeight: Dp = if (fitWholeDay) {
+                (viewportHeight / (endHour - startHour)).coerceIn(20.dp, 160.dp)
+            } else {
+                (baseHourHeight * zoom).coerceIn(24.dp, 160.dp)
             }
-            val hourOffset = if (fitWholeDay) 0f else 0.25f
-            scrollState.scrollTo(((targetHour - hourOffset) * hourPx).toInt().coerceAtLeast(0))
-        }
+            val hourPx = with(density) { hourHeight.toPx() }
+            val contentOverflows = hourHeight * (endHour - startHour) > viewportHeight
+            SideEffect { measuredHourPx[0] = hourPx }
+            val columnWidth: Dp = ((maxWidth - rulerWidth) / days.size.coerceAtLeast(1)).coerceAtLeast(24.dp)
+            val columnWidthPx = with(density) { columnWidth.toPx() }
 
-        val perDay: Map<LocalDate, List<EventInstance>> = remember(days, instances, zone) {
-            days.associateWith { date -> instances.filter { overlapsDay(it, date, zone) } }
-        }
-
-        Column(modifier = Modifier.fillMaxSize()) {
-            DayHeaderRow(
-                days = days,
-                selectedDay = selectedDay,
-                today = today,
-                rulerWidth = rulerWidth,
-                onSelectDay = onSelectDay,
-            )
-
-            AllDayRow(
-                days = days,
-                allDayPerDay = perDay.mapValues { (_, list) -> list.filter { it.isAllDay } },
-                rulerWidth = rulerWidth,
-                dragEnabled = dragEnabled,
-                onEventClick = onEventClick,
-                onAllDayMoved = onAllDayMoved,
-                onAllDayToTimed = { event, day, minute -> onAllDayToTimed(event, day, minute) },
-                hourPx = hourPx,
-            )
-
-            // Events that fall outside the visible hours stay reachable here.
-            OutsideHoursStrip(
-                days = days,
-                perDay = perDay,
-                zone = zone,
-                startHour = startHour,
-                endHour = endHour,
-                rulerWidth = rulerWidth,
-                isBefore = true,
-                onEventClick = onEventClick,
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
+            // Scroll so the relevant part of the day is in view when the page changes.
+            LaunchedEffect(days, fitWholeDay) {
+                val now = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone)
+                val targetHour = when {
+                    fitWholeDay -> startHour
+                    now.toLocalDate() in days -> (now.hour - 1).coerceAtLeast(startHour)
+                    startHour > 0 -> startHour
+                    else -> 8
+                }
+                val hourOffset = if (fitWholeDay) 0f else 0.25f
+                scrollState.scrollTo(((targetHour - hourOffset) * measuredHourPx[0]).toInt().coerceAtLeast(0))
+            }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(scrollState, enabled = !fitWholeDay)
+                        .verticalScroll(scrollState, enabled = !fitWholeDay || contentOverflows)
                         .pointerInput(fitWholeDay) { if (!fitWholeDay) detectPinchZoom { zoom *= it } }
                         .pointerInput(days, hourPx, rulerWidth) {
                             detectTapGestures { offset ->
@@ -430,17 +435,16 @@ fun TimelineView(
                 }
             }
 
-            OutsideHoursStrip(
-                days = days,
-                perDay = perDay,
-                zone = zone,
-                startHour = startHour,
-                endHour = endHour,
-                rulerWidth = rulerWidth,
-                isBefore = false,
-                onEventClick = onEventClick,
-            )
-        }
+        OutsideHoursStrip(
+            days = days,
+            perDay = perDay,
+            zone = zone,
+            startHour = startHour,
+            endHour = endHour,
+            rulerWidth = rulerWidth,
+            isBefore = false,
+            onEventClick = onEventClick,
+        )
     }
 }
 
@@ -521,9 +525,15 @@ private fun DayHeaderRow(
                         isSelected -> MaterialTheme.colorScheme.primaryContainer
                         else -> Color.Transparent
                     },
-                    modifier = Modifier.size(if (compact) 24.dp else 30.dp),
+                    modifier = Modifier.sizeIn(
+                        minWidth = if (compact) 24.dp else 30.dp,
+                        minHeight = if (compact) 24.dp else 30.dp,
+                    ),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
                             text = date.dayOfMonth.toString(),
                             style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge).copy(
@@ -534,6 +544,8 @@ private fun DayHeaderRow(
                                 isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -552,7 +564,7 @@ private fun AllDayRow(
     onEventClick: (EventInstance) -> Unit,
     onAllDayMoved: (EventInstance, Int) -> Unit,
     onAllDayToTimed: (EventInstance, LocalDate, Int) -> Unit,
-    hourPx: Float,
+    hourPxProvider: () -> Float,
 ) {
     val haptics = LocalHapticFeedback.current
     val hasAllDay = allDayPerDay.values.any { it.isNotEmpty() }
@@ -610,7 +622,7 @@ private fun AllDayRow(
                                                         when {
                                                             // Pulled into the grid: becomes a timed event.
                                                             dropY > 72.dp.toPx() -> {
-                                                                val minute = minuteAt(dropY, hourPx).coerceIn(0, 23 * 60)
+                                                                val minute = minuteAt(dropY, hourPxProvider()).coerceIn(0, 23 * 60)
                                                                 onAllDayToTimed(event, date.plusDays(dayShift.toLong()), minute)
                                                             }
                                                             dayShift != 0 -> onAllDayMoved(event, dayShift)
@@ -675,12 +687,17 @@ private fun OutsideHoursStrip(
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = if (isBefore) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.width(rulerWidth).size(18.dp),
-            )
+            Box(
+                modifier = Modifier.width(rulerWidth),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isBefore) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             days.forEach { date ->
                 val events = perDayOutside[date].orEmpty()
                 Column(
@@ -852,7 +869,7 @@ private fun TimelineEventBlock(
         ),
         border = BorderStroke(if (outlined) 1.5.dp else 0.dp, if (outlined) eventColor else Color.Transparent),
         modifier = modifier
-            .width(blockWidth - 2.dp)
+            .width((blockWidth - 2.dp).coerceAtLeast(4.dp))
             .offset(y = topOffset)
             .height(shownHeight)
             .graphicsLayer {
@@ -915,7 +932,7 @@ private fun TimelineEventBlock(
                         .clip(RoundedCornerShape(2.dp))
                         .background(eventColor),
                 )
-                Column(modifier = Modifier.padding(start = 3.dp)) {
+                Column(modifier = Modifier.weight(1f).padding(start = 3.dp)) {
                     if (dragging) {
                         val start = Instant.ofEpochMilli(event.startEpochMillis + moveMinutes * 60_000L).atZone(zone)
                         Text(
@@ -944,6 +961,7 @@ private fun TimelineEventBlock(
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -988,22 +1006,29 @@ private fun TimelineEventBlock(
 }
 
 /** Horizontal page swipe for the timeline; vertical scrolling is left to the grid. */
+@Composable
 fun Modifier.timelinePageSwipe(
     onSwipeLeft: () -> Unit,
     onSwipeRight: () -> Unit,
-): Modifier = pointerInput(Unit) {
-    val threshold = 72.dp.toPx()
-    var total = 0f
-    detectHorizontalDragGestures(
-        onDragStart = { total = 0f },
-        onHorizontalDrag = { change, amount ->
-            change.consume()
-            total += amount
-        },
-        onDragEnd = {
-            if (abs(total) > threshold) {
-                if (total < 0f) onSwipeLeft() else onSwipeRight()
-            }
-        },
-    )
+): Modifier {
+    val currentLeft by rememberUpdatedState(onSwipeLeft)
+    val currentRight by rememberUpdatedState(onSwipeRight)
+    return pointerInput(Unit) {
+        val threshold = 72.dp.toPx()
+        var total = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { total = 0f },
+            onDragCancel = { total = 0f },
+            onHorizontalDrag = { change, amount ->
+                change.consume()
+                total += amount
+            },
+            onDragEnd = {
+                if (abs(total) > threshold) {
+                    if (total < 0f) currentLeft() else currentRight()
+                }
+                total = 0f
+            },
+        )
+    }
 }

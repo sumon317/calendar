@@ -11,12 +11,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -52,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sumon.calendar.R
 import com.sumon.calendar.domain.EventInstance
@@ -66,9 +71,9 @@ import java.time.LocalDate
 import java.util.Locale
 
 /**
- * The Month view: a swipeable grid (compact with a day list below, or full
- * page with event bars), week numbers, and long-press to select a run of days.
- * The month's name lives in the top bar; the handle bar toggles the layout.
+ * The Month view: a swipeable grid (compact with a day list below or beside in
+ * landscape, or full page with event bars), week numbers, and long-press to
+ * select a run of days.
  */
 @Composable
 fun MonthPane(
@@ -96,6 +101,7 @@ fun MonthPane(
     }
     val weekdayNames = remember(firstDayOfWeek) { weekdayLabels(firstDayOfWeek, Locale.getDefault()) }
     val showWeekNumbers = weekNumbers.isNotEmpty()
+    val weekCount = (cells.size / 7).coerceAtLeast(1)
 
     // Every day each event covers, limited to the visible grid.
     val eventsByDay: Map<LocalDate, List<EventInstance>> = remember(instances, cells) {
@@ -121,83 +127,169 @@ fun MonthPane(
         instances.filter { !it.endDate().isBefore(state.selectedDay) && !it.startDate().isAfter(state.selectedDay) }
             .sortedWith(compareBy({ !it.isAllDay }, { it.startEpochMillis }))
     }
+    val allHidden = state.calendars.isNotEmpty() && state.activeCalendarIds.isEmpty()
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-    ) {
-        // Month paging: arrows beside the weekday labels, plus a horizontal swipe.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onPreviousMonth, modifier = Modifier.size(40.dp)) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = stringResource(R.string.previous_month),
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isLandscapeSplit = !isFullPage && maxWidth >= 580.dp && maxWidth > maxHeight
+        val compactRowHeight: Dp = if (isLandscapeSplit) {
+            ((maxHeight - 76.dp) / weekCount).coerceIn(28.dp, 54.dp)
+        } else {
+            ((maxHeight * 0.48f) / weekCount).coerceIn(36.dp, 52.dp)
+        }
+
+        val gridContent: @Composable (Modifier) -> Unit = { gridContainerMod ->
+            Column(modifier = gridContainerMod) {
+                // Full-width weekday header so columns align pixel-for-pixel with MonthGrid.
+                WeekdayLabelRow(
+                    labels = weekdayNames,
+                    leadingGap = showWeekNumbers,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            }
-            WeekdayLabelRow(weekdayNames, leadingGap = showWeekNumbers, modifier = Modifier.weight(1f))
-            IconButton(onClick = onNextMonth, modifier = Modifier.size(40.dp)) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = stringResource(R.string.next_month),
+
+                AnimatedContent(
+                    targetState = state.month,
+                    transitionSpec = {
+                        if (targetState > initialState) {
+                            (slideInHorizontally { width -> width } + fadeIn())
+                                .togetherWith(slideOutHorizontally { width -> -width } + fadeOut())
+                        } else {
+                            (slideInHorizontally { width -> -width } + fadeIn())
+                                .togetherWith(slideOutHorizontally { width -> width } + fadeOut())
+                        }
+                    },
+                    modifier = (if (isFullPage) Modifier.weight(1f) else if (isLandscapeSplit) Modifier.weight(1f).verticalScroll(rememberScrollState()) else Modifier)
+                        .fillMaxWidth()
+                        .timelinePageSwipe(onSwipeLeft = onNextMonth, onSwipeRight = onPreviousMonth),
+                    label = "monthSwipeTransition",
+                ) { targetMonth ->
+                    val targetCells = remember(targetMonth, firstDayOfWeek) { buildMonthCells(targetMonth, firstDayOfWeek) }
+                    val targetWeekNumbers = remember(targetCells, viewSettings.weekNumbers, firstDayOfWeek) {
+                        weekNumbersForRows(targetCells, viewSettings.weekNumbers, firstDayOfWeek)
+                    }
+                    val targetEventsByDay = remember(instances, targetCells) {
+                        val firstCell = targetCells.firstNotNullOfOrNull { it.date } ?: LocalDate.MIN
+                        val lastCell = targetCells.lastOrNull { it.date != null }?.date ?: LocalDate.MAX
+                        val map = HashMap<LocalDate, MutableList<EventInstance>>()
+                        for (instance in instances) {
+                            val start = maxOf(instance.startDate(), firstCell)
+                            val end = minOf(instance.endDate(), lastCell)
+                            var day = start
+                            var guard = 0
+                            while (!day.isAfter(end) && guard < 70) {
+                                map.getOrPut(day) { mutableListOf() }.add(instance)
+                                day = day.plusDays(1)
+                                guard++
+                            }
+                        }
+                        map.values.forEach { list -> list.sortWith(compareBy({ !it.isAllDay }, { it.startEpochMillis })) }
+                        map
+                    }
+                    MonthGrid(
+                        cells = targetCells,
+                        weekNumbers = targetWeekNumbers,
+                        selectedDay = state.selectedDay,
+                        selectedRange = null,
+                        today = today,
+                        eventsByDay = targetEventsByDay,
+                        onSelectDay = onSelectDay,
+                        onSelectRange = onSelectRange,
+                        onWeekNumberClick = onWeekNumberClick,
+                        onEventClick = onEventClick,
+                        isFullPage = isFullPage,
+                        compactRowHeight = compactRowHeight,
+                    )
+                }
+
+                // Month paging arrows flank the layout toggle handle so weekday labels stay aligned.
+                MonthHandleBar(
+                    isFullPage = isFullPage,
+                    selectedDay = state.selectedDay,
+                    today = today,
+                    dayEventCount = dayEvents.size,
+                    onPreviousMonth = onPreviousMonth,
+                    onNextMonth = onNextMonth,
+                    onToggleFullPage = {
+                        haptics.tick()
+                        onToggleFullPage()
+                    },
                 )
             }
         }
 
-        AnimatedContent(
-            targetState = state.month,
-            transitionSpec = {
-                if (targetState > initialState) {
-                    (slideInHorizontally { width -> width } + fadeIn())
-                        .togetherWith(slideOutHorizontally { width -> -width } + fadeOut())
-                } else {
-                    (slideInHorizontally { width -> -width } + fadeIn())
-                        .togetherWith(slideOutHorizontally { width -> width } + fadeOut())
-                }
-            },
-            modifier = (if (isFullPage) Modifier.weight(1f) else Modifier)
-                .fillMaxWidth()
-                .timelinePageSwipe(onSwipeLeft = onNextMonth, onSwipeRight = onPreviousMonth),
-            label = "monthSwipeTransition",
-        ) { targetMonth ->
-            val targetCells = remember(targetMonth, firstDayOfWeek) { buildMonthCells(targetMonth, firstDayOfWeek) }
-            val targetWeekNumbers = remember(targetCells, viewSettings.weekNumbers, firstDayOfWeek) {
-                weekNumbersForRows(targetCells, viewSettings.weekNumbers, firstDayOfWeek)
+        if (isLandscapeSplit) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                gridContent(Modifier.weight(1f).fillMaxHeight())
+                DaySection(
+                    date = state.selectedDay,
+                    today = today,
+                    events = dayEvents,
+                    is24Hour = viewSettings.is24Hour,
+                    noCalendars = allHidden,
+                    onOpenSettings = onOpenSettings,
+                    onEventClick = onEventClick,
+                    onAddEvent = { onCreateEvent(state.selectedDay) },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
             }
-            MonthGrid(
-                cells = targetCells,
-                weekNumbers = targetWeekNumbers,
-                selectedDay = state.selectedDay,
-                selectedRange = null,
-                today = today,
-                eventsByDay = eventsByDay,
-                onSelectDay = onSelectDay,
-                onSelectRange = onSelectRange,
-                onWeekNumberClick = onWeekNumberClick,
-                onEventClick = onEventClick,
-                isFullPage = isFullPage,
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                gridContent(if (isFullPage) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth())
+                if (!isFullPage) {
+                    DaySection(
+                        date = state.selectedDay,
+                        today = today,
+                        events = dayEvents,
+                        is24Hour = viewSettings.is24Hour,
+                        noCalendars = allHidden,
+                        onOpenSettings = onOpenSettings,
+                        onEventClick = onEventClick,
+                        onAddEvent = { onCreateEvent(state.selectedDay) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthHandleBar(
+    isFullPage: Boolean,
+    selectedDay: LocalDate,
+    today: LocalDate,
+    dayEventCount: Int,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onToggleFullPage: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onPreviousMonth, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = stringResource(R.string.previous_month),
             )
         }
-
-        // Handle bar toggling between the split and full-page month
         Surface(
             color = if (isFullPage) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f) else Color.Transparent,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp, horizontal = 8.dp)
+                .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable {
-                    haptics.tick()
-                    onToggleFullPage()
-                },
+                .clickable(onClick = onToggleFullPage),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp, horizontal = 12.dp),
+                    .padding(vertical = 6.dp, horizontal = 8.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -218,13 +310,13 @@ fun MonthPane(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp),
                         )
-                        val summary = if (dayEvents.isNotEmpty()) {
-                            pluralStringResource(R.plurals.events_count, dayEvents.size, dayEvents.size)
+                        val summary = if (dayEventCount > 0) {
+                            pluralStringResource(R.plurals.events_count, dayEventCount, dayEventCount)
                         } else {
                             stringResource(R.string.no_events_hint)
                         }
                         Text(
-                            text = "${dayLabel(state.selectedDay, today)} · $summary",
+                            text = "${dayLabel(selectedDay, today)} · $summary",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -234,19 +326,10 @@ fun MonthPane(
                 }
             }
         }
-
-        if (!isFullPage) {
-            val allHidden = state.calendars.isNotEmpty() && state.activeCalendarIds.isEmpty()
-            DaySection(
-                date = state.selectedDay,
-                today = today,
-                events = dayEvents,
-                is24Hour = viewSettings.is24Hour,
-                noCalendars = allHidden,
-                onOpenSettings = onOpenSettings,
-                onEventClick = onEventClick,
-                onAddEvent = { onCreateEvent(state.selectedDay) },
-                modifier = Modifier.weight(1f),
+        IconButton(onClick = onNextMonth, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.next_month),
             )
         }
     }
@@ -325,7 +408,7 @@ private fun DaySection(
                 state = listState,
                 modifier = Modifier.padding(horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp),
+                contentPadding = PaddingValues(bottom = 96.dp),
             ) {
                 items(events, key = { "${it.eventId}-${it.startEpochMillis}" }) { event ->
                     EventCard(event = event, timeFormatter = timeFormatter, onClick = { onEventClick(event) })
@@ -355,16 +438,21 @@ private fun EventCard(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         border = if (event.isOutlined) {
-            androidx.compose.foundation.BorderStroke(1.dp, accent)
+            BorderStroke(1.dp, accent)
         } else {
             CardDefaults.outlinedCardBorder()
         },
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
                 modifier = Modifier
                     .width(6.dp)
-                    .height(64.dp)
+                    .fillMaxHeight()
                     .background(accent),
             )
             Column(
@@ -390,6 +478,8 @@ private fun EventCard(
                         text = timeText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     if (!event.location.isNullOrBlank()) {
                         Text(
@@ -398,7 +488,9 @@ private fun EventCard(
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 8.dp),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(start = 8.dp),
                         )
                     }
                 }

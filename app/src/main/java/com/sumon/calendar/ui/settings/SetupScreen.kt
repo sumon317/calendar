@@ -1,5 +1,9 @@
 package com.sumon.calendar.ui.settings
 
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -11,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -95,7 +100,23 @@ fun SetupScreen(
     var calendarGranted by remember { mutableStateOf(viewModel.repository.hasPermissions()) }
     var notificationsGranted by remember { mutableStateOf(ReminderPermissions.notificationsGranted(context)) }
     var exactAlarms by remember { mutableStateOf(ReminderPermissions.exactAlarmsAllowed(context)) }
+    var batteryIgnored by remember { mutableStateOf(ReminderPermissions.batteryOptimizationsIgnored(context)) }
     var contactsGranted by remember { mutableStateOf(ReminderPermissions.contactsGranted(context)) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                calendarGranted = viewModel.repository.hasPermissions()
+                notificationsGranted = ReminderPermissions.notificationsGranted(context)
+                exactAlarms = ReminderPermissions.exactAlarmsAllowed(context)
+                batteryIgnored = ReminderPermissions.batteryOptimizationsIgnored(context)
+                contactsGranted = ReminderPermissions.contactsGranted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val calendarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val ok = result.values.all { it }
@@ -114,6 +135,7 @@ fun SetupScreen(
     }
     val settingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         exactAlarms = ReminderPermissions.exactAlarmsAllowed(context)
+        batteryIgnored = ReminderPermissions.batteryOptimizationsIgnored(context)
     }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -145,6 +167,7 @@ fun SetupScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -219,7 +242,7 @@ fun SetupScreen(
                         )
                     }
                     PermissionAction(
-                        granted = ReminderPermissions.batteryOptimizationsIgnored(context),
+                        granted = batteryIgnored,
                         label = stringResource(R.string.battery_optimization_title),
                         onClick = { settingsLauncher.launch(ReminderPermissions.batteryIntent(context)) },
                     )
