@@ -6,6 +6,12 @@ semver-ish, and every entry corresponds to a GitHub release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Scaled the adaptive launcher icon artwork into the circular-mask safe zone so
+  circular launchers (such as Trebuchet circle icons) no longer clip the corners
+  or binder pins; added a dedicated monochrome layer for themed icons.
+
 ## [1.1.6] — 2026-12-12
 
 ### Added

@@ -1,27 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    Adaptive icon foreground. All artwork stays inside a 54dp-diameter circle
+    centred at (54,54), well within Android's 66dp circular-mask safe zone, so
+    circular launchers (e.g. Trebuchet circle icons) never clip the corners
+    or the binder pins.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Calendar body (white, inside the 66dp safe zone) -->
+    <!-- Calendar body (white) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M24,34 a8,8 0 0 1 8,-8 h44 a8,8 0 0 1 8,8 v44 a8,8 0 0 1 -8,8 h-44 a8,8 0 0 1 -8,-8 z" />
+        android:pathData="M39,36 h30 a5,5 0 0 1 5,5 v30 a5,5 0 0 1 -5,5 h-30 a5,5 0 0 1 -5,-5 v-30 a5,5 0 0 1 5,-5 z" />
 
-    <!-- Title band (knockout in background color) -->
+    <!-- Title band (knockout in background colour) -->
     <path
         android:fillColor="#4458C7"
-        android:pathData="M24,42 h60 v5 h-60 z" />
+        android:pathData="M34,43 h40 v5 h-40 z" />
 
     <!-- Binder pins -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M36,21 h6 v10 h-6 z M66,21 h6 v10 h-6 z" />
+        android:pathData="M43,30 h5 v9 h-5 z M60,30 h5 v9 h-5 z" />
 
     <!-- Event dots -->
     <path
         android:fillColor="#4458C7"
-        android:pathData="M40,62 m-4,0 a4,4 0 1 0 8,0 a4,4 0 1 0 -8,0 z M54,62 m-4,0 a4,4 0 1 0 8,0 a4,4 0 1 0 -8,0 z M68,62 m-4,0 a4,4 0 1 0 8,0 a4,4 0 1 0 -8,0 z" />
+        android:pathData="M44,62 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 z M54,62 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 z M64,62 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 z" />
 </vector>

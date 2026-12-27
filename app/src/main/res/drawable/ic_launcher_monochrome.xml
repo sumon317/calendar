@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Themed (monochrome) icon layer. The band and event dots are cut out with
+    evenOdd holes rather than painted in the background colour, so the glyph
+    keeps its detail when the launcher tints the whole icon one colour.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Calendar body with transparent title band and event dots -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M39,36 h30 a5,5 0 0 1 5,5 v30 a5,5 0 0 1 -5,5 h-30 a5,5 0 0 1 -5,-5 v-30 a5,5 0 0 1 5,-5 z M34,43 h40 v5 h-40 z M44,62 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 z M54,62 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 z M64,62 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 z" />
+
+    <!-- Binder pins (separate path so they merge with the body) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,30 h5 v9 h-5 z M60,30 h5 v9 h-5 z" />
+</vector>
