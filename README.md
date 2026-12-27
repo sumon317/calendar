@@ -30,6 +30,11 @@ CI runs lint, unit tests, and debug + release assembly on every push and PR
 to `main`. Pushing a `v*` tag triggers the release pipeline, which rebuilds,
 signs, and attaches the APK to a GitHub release.
 
+## Contributing
+
+Bug reports, suggestions, translations, and pull requests are welcome — see
+[CONTRIBUTING.md](CONTRIBUTING.md) for issue guidelines and build instructions.
+
 ## License
 
 Copyright (C) 2026 calendar contributors
