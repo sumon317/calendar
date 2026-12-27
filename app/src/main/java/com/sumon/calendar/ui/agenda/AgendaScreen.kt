@@ -143,13 +143,11 @@ fun AgendaScreen(
     // Keep the reader's place when earlier days load asynchronously at the top.
     var pendingAnchor by remember { mutableStateOf<Pair<String, Int>?>(null) }
     LaunchedEffect(items) {
-        val anchor = pendingAnchor
-        if (anchor != null) {
-            val targetIdx = items.indexOfFirst { agendaKey(it, 0) == anchor.first }
-            if (targetIdx > 1) {
-                listState.scrollToItem(targetIdx, anchor.second)
-                pendingAnchor = null
-            }
+        val anchor = pendingAnchor ?: return@LaunchedEffect
+        val targetIdx = items.indexOfFirst { agendaKey(it, 0) == anchor.first }
+        pendingAnchor = null
+        if (targetIdx > 1) {
+            listState.scrollToItem(targetIdx, anchor.second)
         }
     }
 
@@ -227,7 +225,7 @@ private fun agendaKey(item: AgendaItem, index: Int): String = when (item) {
     is AgendaItem.Header -> "header-${item.date}"
     is AgendaItem.EmptyDay -> "empty-${item.date}"
     is AgendaItem.Event -> "event-${item.day}-${item.instance.eventId}-${item.instance.startEpochMillis}"
-    is AgendaItem.Footer -> "footer-$index"
+    is AgendaItem.Footer -> "footer-${item.text}"
 }
 
 @Composable
@@ -378,7 +376,7 @@ internal fun agendaEventTimeLabel(
     val startZoned = event.startInstant().atZone(zone)
     val endZoned = event.endInstant().atZone(zone)
     val startDate = startZoned.toLocalDate()
-    val endDate = endZoned.toLocalDate()
+    val endDate = event.endDate(zone)
     return when {
         startDate == endDate -> "${timeFormatter.format(startZoned.toLocalTime())} – ${timeFormatter.format(endZoned.toLocalTime())}"
         day == startDate -> "${timeFormatter.format(startZoned.toLocalTime())} →"

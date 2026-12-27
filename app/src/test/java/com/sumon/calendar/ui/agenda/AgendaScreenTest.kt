@@ -58,4 +58,14 @@ class AgendaScreenTest {
         assertEquals("All day", agendaEventTimeLabel(event, LocalDate.of(2026, 12, 11), fmt, "All day", utc))
         assertEquals("→ 02:15", agendaEventTimeLabel(event, LocalDate.of(2026, 12, 12), fmt, "All day", utc))
     }
+
+    @Test
+    fun timedEventEndingAtMidnight_staysOnPreviousAgendaDay() {
+        val event = instance(
+            LocalDateTime.of(2026, 12, 10, 22, 0),
+            LocalDateTime.of(2026, 12, 11, 0, 0),
+        )
+        assertEquals(LocalDate.of(2026, 12, 10), event.endDate(utc))
+        assertEquals("22:00 – 00:00", agendaEventTimeLabel(event, LocalDate.of(2026, 12, 10), fmt, "All day", utc))
+    }
 }

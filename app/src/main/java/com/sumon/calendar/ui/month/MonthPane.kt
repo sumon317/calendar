@@ -103,26 +103,6 @@ fun MonthPane(
     val showWeekNumbers = weekNumbers.isNotEmpty()
     val weekCount = (cells.size / 7).coerceAtLeast(1)
 
-    // Every day each event covers, limited to the visible grid.
-    val eventsByDay: Map<LocalDate, List<EventInstance>> = remember(instances, cells) {
-        val first = cells.firstNotNullOfOrNull { it.date } ?: return@remember emptyMap()
-        val last = cells.lastOrNull { it.date != null }?.date ?: first
-        val map = mutableMapOf<LocalDate, MutableList<EventInstance>>()
-        instances.forEach { instance ->
-            val start = instance.startDate()
-            if (start.isAfter(last)) return@forEach
-            val end = minOf(instance.endDate(), last)
-            var day = if (start.isBefore(first)) first else start
-            var guard = 0
-            while (!day.isAfter(end) && guard < 70) {
-                map.getOrPut(day) { mutableListOf() }.add(instance)
-                day = day.plusDays(1)
-                guard++
-            }
-        }
-        map.values.forEach { list -> list.sortWith(compareBy({ !it.isAllDay }, { it.startEpochMillis })) }
-        map
-    }
     val dayEvents = remember(instances, state.selectedDay) {
         instances.filter { !it.endDate().isBefore(state.selectedDay) && !it.startDate().isAfter(state.selectedDay) }
             .sortedWith(compareBy({ !it.isAllDay }, { it.startEpochMillis }))

@@ -832,16 +832,33 @@ class LocalCalendarRepository(private val context: Context) {
             "${CalendarContract.Events.DESCRIPTION} LIKE ? OR " +
             "${CalendarContract.Events.EVENT_LOCATION} LIKE ?)"
         val selectionArgs = arrayOf(trimmed, trimmed, trimmed)
+        val legacyProjection = projection.filter { it != CalendarContract.Events.CALENDAR_COLOR }.toTypedArray()
+        val legacySelection = "${CalendarContract.Events.TITLE} LIKE ? OR " +
+            "${CalendarContract.Events.DESCRIPTION} LIKE ? OR " +
+            "${CalendarContract.Events.EVENT_LOCATION} LIKE ?"
 
         try {
             val localColors = settings.localCalendarColors
-            context.contentResolver.query(
-                CalendarContract.Events.CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                "${CalendarContract.Events.DTSTART} DESC",
-            )?.use { cursor ->
+            val cursor = try {
+                context.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    "${CalendarContract.Events.DTSTART} DESC",
+                )
+            } catch (_: Exception) {
+                // Some providers do not support the newer color/deleted columns.
+                // Retry with the original query shape instead of returning no results.
+                context.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    legacyProjection,
+                    legacySelection,
+                    selectionArgs,
+                    "${CalendarContract.Events.DTSTART} DESC LIMIT 100",
+                )
+            }
+            cursor?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(CalendarContract.Events._ID)
                 val calIdCol = cursor.getColumnIndexOrThrow(CalendarContract.Events.CALENDAR_ID)
                 val titleCol = cursor.getColumnIndexOrThrow(CalendarContract.Events.TITLE)

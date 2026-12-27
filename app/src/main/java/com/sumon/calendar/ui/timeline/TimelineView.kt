@@ -296,7 +296,7 @@ fun TimelineView(
                     else -> 8
                 }
                 val hourOffset = if (fitWholeDay) 0f else 0.25f
-                scrollState.scrollTo(((targetHour - hourOffset) * measuredHourPx[0]).toInt().coerceAtLeast(0))
+                scrollState.scrollTo(((targetHour - hourOffset) * hourPx).toInt().coerceAtLeast(0))
             }
                 Box(
                     modifier = Modifier
