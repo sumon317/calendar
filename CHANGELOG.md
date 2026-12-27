@@ -6,11 +6,27 @@ semver-ish, and every entry corresponds to a GitHub release.
 
 ## [Unreleased]
 
+## [1.1.7] — 2026-12-27
+
+### Changed
+
+- Improved responsive layouts and scrolling across agenda, month and timeline
+  views, alarms, settings, backup, editor, color picker, and widget screens.
+  Agenda now places multi-day events on each covered day and preserves the
+  reader's position when earlier days load.
+- Backup/export and editor dialogs retain their state across recreation, and
+  time, recurrence, and color pickers adapt to smaller screens and font scales.
+
 ### Fixed
 
 - Scaled the adaptive launcher icon artwork into the circular-mask safe zone so
   circular launchers (such as Trebuchet circle icons) no longer clip the corners
   or binder pins; added a dedicated monochrome layer for themed icons.
+- Search now excludes deleted events, honors local calendar colors, handles
+  providers without newer calendar columns, and improves result limiting after
+  calendar filtering.
+- Corrected agenda midnight labels and scroll anchoring, timeline scroll height,
+  alarm rotation and edge-to-edge layout, and backup folder-permission handling.
 
 ## [1.1.6] — 2026-12-12
 
